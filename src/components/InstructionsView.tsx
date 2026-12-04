@@ -36,7 +36,6 @@ export const InstructionsView: React.FC = () => {
           <div className="space-y-0.5 font-mono text-xs text-slate-600 dark:text-slate-400">
             <p>Edward Kim</p>
             <p>554902</p>
-            <p>viasacra89@gmail.com</p>
           </div>
         </div>
       </div>
