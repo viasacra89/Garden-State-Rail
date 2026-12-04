@@ -700,7 +700,7 @@ export default function App() {
 
           <div className="pt-1.5 text-center">
             <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.1 · viasacra89
+              Version 1.0.2 · viasacra89
             </p>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
