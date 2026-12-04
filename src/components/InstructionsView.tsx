@@ -12,7 +12,7 @@ export const InstructionsView: React.FC = () => {
         <div className="space-y-1.5">
           <p>This PWA is free for perpetuity, it is for the good of all.</p>
           <p>Information should be shared freely, access is for all Trainmen.</p>
-          <p>Locally storage, runs offline.</p>
+          <p>Local storage, runs offline.</p>
           <p>No data shared, no data mined.</p>
           <p>Updates will come sporadically.</p>
           <p>Any versions that are paid are fake.</p>

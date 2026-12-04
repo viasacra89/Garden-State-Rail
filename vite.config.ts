@@ -5,40 +5,43 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  const base = process.env.VITE_BASE_PATH || (command === 'build' ? './' : '/');
+
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
         manifest: {
-          id: '/',
+          id: base,
           name: 'Garden State Rail',
           short_name: 'GS Rail',
           description:
-            'Daily work schedule lookup, timetable reference, and station codes for NJ TRANSIT rail crews.',
+            'Daily work schedule lookup, timetable reference, and station codes for rail crews.',
           theme_color: '#0f172a',
           background_color: '#f8fafc',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -61,7 +64,7 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds, and emits GitHub Pages helpers (.nojekyll & 404.html).
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -74,6 +77,14 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          if (fs.existsSync(distDir)) {
+            const indexHtml = path.resolve(distDir, 'index.html');
+            const notFoundHtml = path.resolve(distDir, '404.html');
+            if (fs.existsSync(indexHtml)) {
+              fs.copyFileSync(indexHtml, notFoundHtml);
+            }
+            fs.writeFileSync(path.resolve(distDir, '.nojekyll'), '');
           }
         },
       },
