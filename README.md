@@ -8,4 +8,6 @@ Feel free to use, modify, or distribute
 
 If you like this, donate to People for Animals
 
+Visit https://railcrewcompanion.com for a nicer alternative. I have no connection to it.
+
 Not affiliated with, endorsed by, or connected to NJ Transit
