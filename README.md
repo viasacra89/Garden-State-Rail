@@ -2,6 +2,7 @@ Vibecoded AI slop
 
 Users must upload their own Crewboards, Schedules, Bulletins, etc.
 This only extrapolates the information, organizing it in a user friendly way.
+No internet required (After "Installation"), as all data is pulled locally from your device.
 
 Feel free to use, modify, or distribute
 
