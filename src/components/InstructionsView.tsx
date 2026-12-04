@@ -4,10 +4,24 @@ export const InstructionsView: React.FC = () => {
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
       <div className="mx-auto max-w-2xl space-y-6 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
-        <p>
-          This is a simple app, it only extrapolates the information already given to us. It hosts
-          no data of its own.
-        </p>
+        <div className="space-y-1.5">
+          <p>
+            This is a simple app, it only extrapolates the information already given to us. It hosts
+            no data of its own.
+          </p>
+          <p>
+            Visit{' '}
+            <a
+              href="https://railcrewcompanion.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 underline hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+            >
+              https://railcrewcompanion.com
+            </a>{' '}
+            for a nicer alternative. I have no connection to it.
+          </p>
+        </div>
 
         <div className="space-y-1.5">
           <p>This PWA is free for perpetuity, it is for the good of all.</p>
@@ -15,7 +29,7 @@ export const InstructionsView: React.FC = () => {
           <p>Local storage, runs offline.</p>
           <p>No data shared, no data mined.</p>
           <p>Updates will come sporadically.</p>
-          <p>Any versions that are paid are fake.</p>
+          <p>Any versions of Garden State Rail that are paid are fake.</p>
         </div>
 
         <div className="space-y-1.5 border-t border-slate-200 pt-6 dark:border-slate-800">
