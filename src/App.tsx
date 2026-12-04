@@ -1,0 +1,1027 @@
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Calendar,
+  DollarSign,
+  FolderSync,
+  Hash,
+  MapPin,
+  Menu,
+  Moon,
+  Route,
+  Star,
+  Sun,
+  TrainFront,
+  Users,
+  X,
+} from 'lucide-react';
+import { MyScheduleView } from './components/MyScheduleView';
+import {
+  computeJobWeeklyOvertimeRows,
+  DEFAULT_OVERTIME_VIEW_STATE,
+  OvertimeViewState,
+} from './utils/overtimeCalculator';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+
+const ImportExportView = lazy(() =>
+  import('./components/ImportExportView').then((m) => ({ default: m.ImportExportView }))
+);
+const InstructionsView = lazy(() =>
+  import('./components/InstructionsView').then((m) => ({ default: m.InstructionsView }))
+);
+const JobDetailDrawer = lazy(() =>
+  import('./components/JobDetailDrawer').then((m) => ({ default: m.JobDetailDrawer }))
+);
+const OvertimeDirectoryView = lazy(() =>
+  import('./components/OvertimeDirectoryView').then((m) => ({ default: m.OvertimeDirectoryView }))
+);
+const StationCodesView = lazy(() =>
+  import('./components/StationCodesView').then((m) => ({ default: m.StationCodesView }))
+);
+const TimetableDirectoryView = lazy(() =>
+  import('./components/TimetableDirectoryView').then((m) => ({ default: m.TimetableDirectoryView }))
+);
+
+const VIEW_SUSPENSE_FALLBACK = (
+  <div className="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+    Loading...
+  </div>
+);
+import { useCrewBoardStore } from './hooks/useCrewBoardStore';
+import { useTimetableStore } from './hooks/useTimetableStore';
+import { ALL_DAYS, DayCode, DIVISIONS, DivisionId } from './types/schedule';
+import { formatDaysLabel } from './utils/crewboardParser';
+import {
+  calculateDurationMinutes,
+  calculateWeeklyOvertimeMinutes,
+  formatDurationMinutes,
+  getWeekDates,
+  resolveJobForDate,
+} from './utils/scheduleResolver';
+
+type ActiveTab =
+  | 'schedule'
+  | 'trains'
+  | 'overtime'
+  | 'roster'
+  | 'codes'
+  | 'deadhead'
+  | 'stations'
+  | 'instructions'
+  | 'import';
+
+const SHOW_STATION_CODES_TAB = false;
+
+const TAB_LABELS: Record<ActiveTab, string> = {
+  schedule: 'Jobs',
+  trains: 'Trains',
+  overtime: 'Overtime',
+  roster: 'Roster',
+  codes: 'Door Codes',
+  deadhead: 'Deadhead',
+  stations: 'Station Codes',
+  instructions: 'Instructions',
+  import: 'Local Files',
+};
+
+const TAB_SCROLL_STORAGE_KEY = 'gs_rail_tab_scroll_v1';
+
+const DEFAULT_TAB_SCROLL_POSITIONS: Record<ActiveTab, number> = {
+  schedule: 0,
+  trains: 0,
+  overtime: 0,
+  roster: 0,
+  codes: 0,
+  deadhead: 0,
+  stations: 0,
+  instructions: 0,
+  import: 0,
+};
+
+function isValidTab(value: unknown): value is ActiveTab {
+  return (
+    value === 'schedule' ||
+    value === 'trains' ||
+    value === 'overtime' ||
+    value === 'roster' ||
+    value === 'codes' ||
+    value === 'deadhead' ||
+    value === 'stations' ||
+    value === 'instructions' ||
+    value === 'import'
+  );
+}
+
+function loadInitialTabScrollState(): {
+  activeTab: ActiveTab;
+  positions: Record<ActiveTab, number>;
+} {
+  try {
+    const raw = sessionStorage.getItem(TAB_SCROLL_STORAGE_KEY);
+    if (!raw) {
+      return { activeTab: 'schedule', positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
+    }
+    const parsed = JSON.parse(raw) as {
+      activeTab?: unknown;
+      positions?: Partial<Record<ActiveTab, unknown>>;
+    };
+    const activeTab: ActiveTab =
+      isValidTab(parsed.activeTab) && (SHOW_STATION_CODES_TAB || parsed.activeTab !== 'stations')
+        ? parsed.activeTab
+        : 'schedule';
+    const positions: Record<ActiveTab, number> = { ...DEFAULT_TAB_SCROLL_POSITIONS };
+    if (parsed.positions && typeof parsed.positions === 'object') {
+      (Object.keys(DEFAULT_TAB_SCROLL_POSITIONS) as ActiveTab[]).forEach((tab) => {
+        const val = parsed.positions?.[tab];
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+          positions[tab] = val;
+        }
+      });
+    }
+    return { activeTab, positions };
+  } catch {
+    return { activeTab: 'schedule', positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
+  }
+}
+
+function persistTabScrollState(
+  activeTab: ActiveTab,
+  positions: Record<ActiveTab, number>
+): void {
+  try {
+    sessionStorage.setItem(
+      TAB_SCROLL_STORAGE_KEY,
+      JSON.stringify({ activeTab, positions })
+    );
+  } catch {
+    // ignore storage errors (e.g., private browsing quota)
+  }
+}
+
+function getWindowScrollY(): number {
+  if (typeof window === 'undefined') return 0;
+  return (
+    window.scrollY ??
+    window.pageYOffset ??
+    document.documentElement?.scrollTop ??
+    document.body?.scrollTop ??
+    0
+  );
+}
+
+function scrollWindowInstant(top: number): void {
+  if (typeof window === 'undefined') return;
+  const clamped = Math.max(0, Math.round(top));
+  const root = document.documentElement;
+  const prevBehavior = root.style.scrollBehavior;
+  root.style.scrollBehavior = 'auto';
+  window.scrollTo(0, clamped);
+  root.style.scrollBehavior = prevBehavior;
+}
+
+export default function App() {
+  const [activeDivision, setActiveDivision] = useState<DivisionId>(() => {
+    try {
+      const saved = localStorage.getItem('njt_active_division_v1');
+      if (saved === 'hoboken' || saved === 'newark') return saved;
+    } catch {
+      // ignore
+    }
+    return 'hoboken';
+  });
+
+  const store = useCrewBoardStore(activeDivision);
+  const timetable = useTimetableStore();
+
+  const initialTabState = useMemo(() => loadInitialTabScrollState(), []);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTabState.activeTab);
+  const [visitedTabs, setVisitedTabs] = useState<Record<ActiveTab, boolean>>(() => ({
+    schedule: initialTabState.activeTab === 'schedule',
+    trains: initialTabState.activeTab === 'trains',
+    overtime: initialTabState.activeTab === 'overtime',
+    roster: initialTabState.activeTab === 'roster',
+    codes: initialTabState.activeTab === 'codes',
+    deadhead: initialTabState.activeTab === 'deadhead',
+    stations: initialTabState.activeTab === 'stations',
+    instructions: initialTabState.activeTab === 'instructions',
+    import: initialTabState.activeTab === 'import',
+  }));
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hoboken_theme_v1') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  const [detailJobId, setDetailJobId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('njt_active_division_v1', activeDivision);
+    } catch {
+      // ignore
+    }
+  }, [activeDivision]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+    const themeColor = darkMode ? '#0f172a' : '#ffffff';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.setAttribute('content', themeColor);
+    });
+    const statusBarMeta = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (statusBarMeta) {
+      statusBarMeta.setAttribute('content', darkMode ? 'black-translucent' : 'default');
+    }
+    try {
+      localStorage.setItem('hoboken_theme_v1', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  const handleSelectDivision = (next: DivisionId) => {
+    if (next !== activeDivision) {
+      setActiveDivision(next);
+    }
+  };
+
+  // Look up detail job across the entire pooled crew board resource
+  const detailJob = useMemo(
+    () => (detailJobId ? store.pooledJobs.find((j) => j.id === detailJobId) || null : null),
+    [detailJobId, store.pooledJobs]
+  );
+
+  const pinnedWorkingDays = useMemo(() => {
+    const job = store.pinnedMyJob;
+    if (!job) return '—';
+    const workedSet = new Set<DayCode>();
+    for (const rule of job.regularSchedules) {
+      for (const day of rule.days) {
+        workedSet.add(day);
+      }
+    }
+    if (workedSet.size > 0) {
+      return formatDaysLabel(ALL_DAYS.filter((d) => workedSet.has(d))) || '—';
+    }
+    if (job.reliefDays && job.reliefDays.length > 0 && job.reliefDays.length < ALL_DAYS.length) {
+      return formatDaysLabel(ALL_DAYS.filter((d) => !job.reliefDays.includes(d))) || '—';
+    }
+    const labels = Array.from(
+      new Set(job.regularSchedules.map((r) => r.daysLabel.trim()).filter(Boolean))
+    );
+    return labels.length > 0 ? labels.join(' ') : '—';
+  }, [store.pinnedMyJob]);
+
+  const pinnedWeeklyOvertime = useMemo(() => {
+    const job = store.pinnedMyJob;
+    if (!job) return '—';
+    const weekDates = getWeekDates(store.todayIso);
+    const dailyDurations: Array<number | null> = [];
+    for (const d of weekDates) {
+      const dateJob = store.getJobForDate(job, d);
+      const row = resolveJobForDate(dateJob, d, [], null);
+      if (row.status === 'RELIEF' || row.status === 'UNSCHEDULED') {
+        dailyDurations.push(null);
+        continue;
+      }
+      const offDuty = timetable.getOffDutyTime(row.assignment, {
+        dayCode: row.dayCode,
+        isHoliday: row.status === 'HOLIDAY' || Boolean(row.holidayName),
+        role: dateJob.role,
+        targetDate: row.date,
+        onDuty: row.onDuty,
+        notes: dateJob.notes,
+      });
+      dailyDurations.push(calculateDurationMinutes(row.onDuty, offDuty));
+    }
+    return formatDurationMinutes(calculateWeeklyOvertimeMinutes(dailyDurations));
+  }, [store.pinnedMyJob, store.todayIso, store.getJobForDate, timetable.getOffDutyTime]);
+
+  const [overtimeWarmReady, setOvertimeWarmReady] = useState(false);
+
+  useEffect(() => {
+    if (overtimeWarmReady) return;
+    if (activeTab === 'overtime') {
+      setOvertimeWarmReady(true);
+      return;
+    }
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(() => setOvertimeWarmReady(true), { timeout: 600 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const tid = window.setTimeout(() => setOvertimeWarmReady(true), 120);
+    return () => window.clearTimeout(tid);
+  }, [activeTab, overtimeWarmReady]);
+
+  const shouldComputeOvertime =
+    (overtimeWarmReady || activeTab === 'overtime') &&
+    store.pooledJobs.length > 0 &&
+    !timetable.isLoading;
+
+  const precomputedOvertimeRows = useMemo(() => {
+    if (!shouldComputeOvertime) return undefined;
+    return computeJobWeeklyOvertimeRows(
+      store.pooledJobs,
+      store.todayIso,
+      timetable.getOffDutyTime,
+      store.getJobForDate
+    );
+  }, [
+    shouldComputeOvertime,
+    store.pooledJobs,
+    store.todayIso,
+    timetable.getOffDutyTime,
+    store.getJobForDate,
+  ]);
+
+  const [overtimeViewState, setOvertimeViewState] = useState<OvertimeViewState>(
+    DEFAULT_OVERTIME_VIEW_STATE
+  );
+  const scrollPositionsRef = useRef<Record<ActiveTab, number>>(initialTabState.positions);
+  const isRestoringScrollRef = useRef(false);
+
+  const navigateToTab = useCallback(
+    (nextTab: ActiveTab, options?: { resetTargetScroll?: boolean }) => {
+      scrollPositionsRef.current[activeTab] = getWindowScrollY();
+      if (options?.resetTargetScroll) {
+        scrollPositionsRef.current[nextTab] = 0;
+      }
+      persistTabScrollState(nextTab, scrollPositionsRef.current);
+      setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+      setActiveTab(nextTab);
+    },
+    [activeTab]
+  );
+
+  useLayoutEffect(() => {
+    const targetY = scrollPositionsRef.current[activeTab] ?? 0;
+    isRestoringScrollRef.current = true;
+    scrollWindowInstant(targetY);
+    let raf2: number | null = null;
+    const raf1 = window.requestAnimationFrame(() => {
+      scrollWindowInstant(targetY);
+      raf2 = window.requestAnimationFrame(() => {
+        scrollWindowInstant(targetY);
+        isRestoringScrollRef.current = false;
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2 !== null) window.cancelAnimationFrame(raf2);
+      isRestoringScrollRef.current = false;
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    let persistTimer: number | null = null;
+
+    const saveCurrentScroll = (immediate: boolean) => {
+      if (isRestoringScrollRef.current) return;
+      scrollPositionsRef.current[activeTab] = getWindowScrollY();
+      if (immediate) {
+        if (persistTimer !== null) {
+          window.clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        persistTabScrollState(activeTab, scrollPositionsRef.current);
+        return;
+      }
+      if (persistTimer !== null) {
+        window.clearTimeout(persistTimer);
+      }
+      persistTimer = window.setTimeout(() => {
+        persistTimer = null;
+        persistTabScrollState(activeTab, scrollPositionsRef.current);
+      }, 150);
+    };
+
+    const handleScroll = () => saveCurrentScroll(false);
+    const handlePageHide = () => saveCurrentScroll(true);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        saveCurrentScroll(true);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (persistTimer !== null) {
+        window.clearTimeout(persistTimer);
+      }
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (detailJobId && !detailJob) {
+      setDetailJobId(null);
+    }
+  }, [detailJobId, detailJob]);
+
+  useEffect(() => {
+    if (!store.isLoading && store.pooledJobs.length === 0) {
+      scrollPositionsRef.current.schedule = 0;
+      scrollPositionsRef.current.overtime = 0;
+      persistTabScrollState(activeTab, scrollPositionsRef.current);
+      setOvertimeViewState((prev) =>
+        prev.search === '' &&
+        prev.divisionFilter === 'ALL' &&
+        prev.page === 1 &&
+        prev.lastSelectedJobId === null
+          ? prev
+          : {
+              ...prev,
+              search: '',
+              divisionFilter: 'ALL',
+              page: 1,
+              lastSelectedJobId: null,
+            }
+      );
+    }
+  }, [store.isLoading, store.pooledJobs.length, activeTab]);
+
+  useEffect(() => {
+    if (!timetable.isLoading && timetable.trains.length === 0) {
+      scrollPositionsRef.current.trains = 0;
+      persistTabScrollState(activeTab, scrollPositionsRef.current);
+    }
+  }, [timetable.isLoading, timetable.trains.length, activeTab]);
+
+  const currentDivision = DIVISIONS[activeDivision];
+  const currentTabLabel = TAB_LABELS[activeTab];
+
+  return (
+    <div className="flex min-h-screen min-h-dvh bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Left Operational Sidebar */}
+      <aside
+        className={`no-print pt-safe pb-safe pl-safe fixed inset-y-0 left-0 z-40 flex h-screen h-dvh w-64 shrink-0 flex-col border-r border-slate-200 bg-white transition-transform duration-150 dark:border-slate-800 dark:bg-slate-900 lg:sticky lg:top-0 lg:h-screen lg:h-dvh lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="relative flex flex-col items-center justify-center border-b border-slate-200 px-4 py-3 text-center dark:border-slate-800">
+          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white">
+            Garden State Rail
+          </span>
+          <p className="mt-1 max-w-[200px] text-[10px] leading-tight text-slate-400 dark:text-slate-500">
+            Not affiliated with, endorsed by, or connected to NJ Transit
+          </p>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+            className="absolute right-2.5 top-2.5 rounded p-1 text-slate-400 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {/* Saved My Job Shortcut above Jobs & Trains */}
+          <div className="mb-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+            {store.pinnedMyJob ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!store.pinnedMyJob) return;
+                  const targetDiv = store.pinnedMyJob.division || 'hoboken';
+                  handleSelectDivision(targetDiv);
+                  store.setSelectedJobId(store.pinnedMyJob.id, targetDiv);
+                  navigateToTab('schedule', { resetTargetScroll: true });
+                  setSidebarOpen(false);
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors ${
+                  activeTab === 'schedule' && store.activeJob?.id === store.pinnedMyJob.id
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Star className="h-4 w-4 shrink-0 fill-current text-blue-600 dark:text-blue-400" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      My Job
+                    </div>
+                    <div className="truncate font-mono text-sm font-semibold">
+                      {store.pinnedMyJob.symbol} {store.pinnedMyJob.role}
+                    </div>
+                  </div>
+                </div>
+                <div className="min-w-0 max-w-[104px] text-right">
+                  <div
+                    title={pinnedWorkingDays}
+                    className="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500"
+                  >
+                    {pinnedWorkingDays}
+                  </div>
+                  <div
+                    title={`Overtime: ${pinnedWeeklyOvertime}`}
+                    className="truncate font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500"
+                  >
+                    {pinnedWeeklyOvertime === '—' ? '—' : `${pinnedWeeklyOvertime} OT`}
+                  </div>
+                </div>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  navigateToTab('schedule');
+                  setSidebarOpen(false);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-md border border-dashed border-slate-200 px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800/50"
+              >
+                <Star className="h-4 w-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">My Job</div>
+                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                    None saved
+                  </div>
+                </div>
+              </button>
+            )}
+          </div>
+
+          {/* Primary Navigation: Jobs, then Trains */}
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('schedule');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'schedule'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Calendar className="h-4 w-4 shrink-0" />
+              <span>Jobs</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('trains');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'trains'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <TrainFront className="h-4 w-4 shrink-0" />
+              <span>Trains</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('overtime');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'overtime'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <DollarSign className="h-4 w-4 shrink-0" />
+              <span>Overtime</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('roster');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'roster'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Users className="h-4 w-4 shrink-0" />
+              <span>Roster</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('codes');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'codes'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Hash className="h-4 w-4 shrink-0" />
+              <span>Door Codes</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                navigateToTab('deadhead');
+                setSidebarOpen(false);
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'deadhead'
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+              }`}
+            >
+              <Route className="h-4 w-4 shrink-0" />
+              <span>Deadhead</span>
+            </button>
+
+            {SHOW_STATION_CODES_TAB && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigateToTab('stations');
+                  setSidebarOpen(false);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'stations'
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+                }`}
+              >
+                <MapPin className="h-4 w-4 shrink-0" />
+                <span>Station Codes</span>
+              </button>
+            )}
+          </div>
+        </nav>
+
+        {/* Bottom Utility Navigation (always visible) */}
+        <div className="space-y-1 border-t border-slate-200 px-3 py-2.5 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              navigateToTab('instructions');
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'instructions'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+            }`}
+          >
+            <BookOpen className="h-4 w-4 shrink-0" />
+            <span>Instructions</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              navigateToTab('import');
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'import'
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
+            }`}
+          >
+            <FolderSync className="h-4 w-4 shrink-0" />
+            <span>Local Files</span>
+          </button>
+
+          <div className="pt-1.5 text-center">
+            <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+              Version 0.7 · viasacra89
+            </p>
+            <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
+              Not affiliated with, endorsed by, or connected to NJ Transit
+            </p>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Viewport */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar: Breadcrumb Left — Install & Theme Toggle Right */}
+        <header className="no-print pt-safe pl-safe pr-safe sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
+          <div className="flex h-13 items-center justify-between gap-3 px-4 sm:h-14 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open navigation"
+                className="flex h-10 w-10 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <div className="flex min-w-0 items-center gap-2 text-sm">
+                {activeTab === 'schedule' ? (
+                  <>
+                    <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                      {currentTabLabel}
+                    </span>
+                    <span
+                      className="text-slate-300 dark:text-slate-700"
+                      aria-hidden="true"
+                    >
+                      /
+                    </span>
+                    <h1 className="truncate font-semibold text-slate-900 dark:text-white">
+                      {currentDivision.label}
+                    </h1>
+                  </>
+                ) : (
+                  <h1 className="truncate font-semibold text-slate-900 dark:text-white">
+                    {currentTabLabel}
+                  </h1>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={() => setDarkMode((d) => !d)}
+                aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
+              >
+                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Active View Canvas */}
+        <main className="pl-safe pr-safe mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-6 lg:pb-6">
+          {visitedTabs.schedule && (
+            <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
+              <MyScheduleView
+                activeDivision={activeDivision}
+                divisionLabel={currentDivision.label}
+                onSelectDivision={handleSelectDivision}
+                jobs={store.jobs}
+                allJobs={store.pooledJobs}
+                myJob={store.activeJob}
+                pinnedMyJobId={store.pinnedMyJobId}
+                resolveAssignmentCode={timetable.resolveAssignmentCode}
+                getOffDutyTime={timetable.getOffDutyTime}
+                onSelectMyJob={(jobId, targetDivision) => {
+                  if (targetDivision && targetDivision !== activeDivision) {
+                    handleSelectDivision(targetDivision);
+                  }
+                  store.setSelectedJobId(jobId, targetDivision);
+                }}
+                onTogglePinMyJob={store.togglePinMyJob}
+                onSelectJobDetail={(job) => setDetailJobId(job.id)}
+                onOpenImport={() => navigateToTab('import')}
+                getJobForDate={store.getJobForDate}
+                isLoading={store.isLoading}
+              />
+            </div>
+          )}
+
+          {visitedTabs.trains && (
+            <div className={activeTab === 'trains' ? 'block' : 'hidden'}>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <TimetableDirectoryView
+                  trains={timetable.trains}
+                  yardMoves={timetable.yardMoves}
+                  jobs={store.pooledJobs}
+                  resolveAssignmentCode={timetable.resolveAssignmentCode}
+                  onSelectJobDetail={(job) => setDetailJobId(job.id)}
+                  onOpenImport={() => navigateToTab('import')}
+                  isLoading={timetable.isLoading}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.overtime && (
+            <div className={activeTab === 'overtime' ? 'block' : 'hidden'}>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <OvertimeDirectoryView
+                  allJobs={store.pooledJobs}
+                  todayIso={store.todayIso}
+                  pinnedMyJobId={store.pinnedMyJobId}
+                  getOffDutyTime={timetable.getOffDutyTime}
+                  getJobForDate={store.getJobForDate}
+                  precomputedRows={precomputedOvertimeRows}
+                  viewState={overtimeViewState}
+                  onChangeViewState={setOvertimeViewState}
+                  onTogglePinMyJob={store.togglePinMyJob}
+                  onSelectJobInSchedule={(job) => {
+                    const targetDiv = job.division || 'hoboken';
+                    handleSelectDivision(targetDiv);
+                    store.setSelectedJobId(job.id, targetDiv);
+                    navigateToTab('schedule', { resetTargetScroll: true });
+                  }}
+                  onOpenImport={() => navigateToTab('import')}
+                  isLoading={store.isLoading}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.roster && (
+            <div className={activeTab === 'roster' ? 'block' : 'hidden'}>
+              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                  <Users className="h-6 w-6" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
+                  Work in Progress
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Roster features are currently under development.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {visitedTabs.codes && (
+            <div className={activeTab === 'codes' ? 'block' : 'hidden'}>
+              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                  <Hash className="h-6 w-6" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
+                  Work in Progress
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Door codes directory and reference features are currently under development.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {visitedTabs.deadhead && (
+            <div className={activeTab === 'deadhead' ? 'block' : 'hidden'}>
+              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                  <Route className="h-6 w-6" />
+                </div>
+                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
+                  Work in Progress
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Deadhead features are currently under development.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {visitedTabs.stations && (
+            <div className={activeTab === 'stations' ? 'block' : 'hidden'}>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <StationCodesView />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.instructions && (
+            <div className={activeTab === 'instructions' ? 'block' : 'hidden'}>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <InstructionsView />
+              </Suspense>
+            </div>
+          )}
+
+          {visitedTabs.import && (
+            <div className={activeTab === 'import' ? 'block' : 'hidden'}>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <ImportExportView
+                  sources={store.sources}
+                  timetableSources={timetable.sources}
+                  bulletins={store.bulletins}
+                  todayIso={store.todayIso}
+                  onImportSourceJobs={store.importSourceJobs}
+                  onImportTimetable={timetable.importTimetable}
+                  onMergeBulletin={store.mergeBulletin}
+                  onRemoveBulletin={store.removeBulletin}
+                  onRemoveSourceFile={store.removeSourceFile}
+                  onRemoveTimetableFile={timetable.removeTimetableFile}
+                  onClearAllUploads={() => {
+                    store.clearAllSources();
+                    timetable.clearAllTimetable();
+                  }}
+                />
+              </Suspense>
+            </div>
+          )}
+
+          <footer className="mt-8 border-t border-slate-200/80 pt-4 text-center text-xs text-slate-400 dark:border-slate-800 dark:text-slate-500">
+            <p>Not affiliated with, endorsed by, or connected to NJ Transit</p>
+            <p className="mt-1 font-mono text-[11px] text-slate-400 dark:text-slate-500">
+              viasacra89
+            </p>
+          </footer>
+        </main>
+      </div>
+
+      {/* Job Detail Slide-Over */}
+      {detailJob && (
+        <Suspense fallback={null}>
+          <JobDetailDrawer
+            job={detailJob}
+            allJobs={store.pooledJobs}
+            isMyJob={detailJob.id === store.pinnedMyJobId}
+            resolveAssignmentCode={timetable.resolveAssignmentCode}
+            getOffDutyTime={timetable.getOffDutyTime}
+            onClose={() => setDetailJobId(null)}
+            onTogglePinMyJob={store.togglePinMyJob}
+            onViewInSchedule={(id) => {
+              const targetJob = store.pooledJobs.find((j) => j.id === id);
+              const targetDiv = targetJob?.division || 'hoboken';
+              handleSelectDivision(targetDiv);
+              store.setSelectedJobId(id, targetDiv);
+              setDetailJobId(null);
+              navigateToTab('schedule', { resetTargetScroll: true });
+            }}
+            onSelectJobDetail={(job) => setDetailJobId(job.id)}
+          />
+        </Suspense>
+      )}
+
+      {/* Mobile Bottom Navigation Bar (Apple iOS & Android thumb-zone nav) */}
+      <nav
+        aria-label="Primary mobile navigation"
+        className="no-print pb-safe pl-safe pr-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
+      >
+        <div className="flex h-14 items-center overflow-x-auto">
+          {(
+            [
+              { id: 'schedule' as ActiveTab, label: 'Jobs', Icon: Calendar },
+              { id: 'trains' as ActiveTab, label: 'Trains', Icon: TrainFront },
+              { id: 'overtime' as ActiveTab, label: 'Overtime', Icon: DollarSign },
+              { id: 'roster' as ActiveTab, label: 'Roster', Icon: Users },
+              { id: 'codes' as ActiveTab, label: 'Door Codes', Icon: Hash },
+              { id: 'deadhead' as ActiveTab, label: 'Deadhead', Icon: Route },
+              ...(SHOW_STATION_CODES_TAB
+                ? [{ id: 'stations' as ActiveTab, label: 'Stations', Icon: MapPin }]
+                : []),
+              { id: 'instructions' as ActiveTab, label: 'Instructions', Icon: BookOpen },
+              { id: 'import' as ActiveTab, label: 'Files', Icon: FolderSync },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  navigateToTab(id);
+                  setSidebarOpen(false);
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex h-full min-h-[44px] min-w-[60px] flex-1 flex-col items-center justify-center gap-0.5 px-1 transition-colors ${
+                  isActive
+                    ? 'text-blue-700 dark:text-blue-400'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="text-[10px] font-medium leading-none tracking-tight whitespace-nowrap">
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      <OfflineIndicator />
+    </div>
+  );
+}

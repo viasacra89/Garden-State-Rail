@@ -1,0 +1,8 @@
+{
+  "name": "Hoboken Crewboard",
+  "description": "Daily work schedule lookup and crewboard assignment manager for Hoboken Division trainmen schedules.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

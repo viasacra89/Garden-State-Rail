@@ -1,0 +1,1721 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Calendar,
+  CalendarClock,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Search,
+  Star,
+} from 'lucide-react';
+import {
+  CrewJob,
+  DIVISION_LIST,
+  DayCode,
+  DivisionId,
+  TrainServiceType,
+} from '../types/schedule';
+import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore';
+import {
+  addDays,
+  calculateDurationMinutes,
+  calculateTotalHours,
+  calculateWeeklyOvertimeMinutes,
+  formatDurationMinutes,
+  formatHosType,
+  formatReadableDate,
+  getDayCodeFromDate,
+  getHolidayNameForDate,
+  getUpcomingHolidays,
+  getWeekDates,
+  parseAssignmentLegs,
+  parseISODate,
+  resolveJobForDate,
+  toISODate,
+} from '../utils/scheduleResolver';
+import { DIRECTION_LABELS } from '../utils/timetableParser';
+import { resolveTrainRailLine } from '../utils/railLineColors';
+import { findJobsWorkingTrain } from '../utils/trainJobMatcher';
+import { TrainStopsPanel } from './TrainStopsPanel';
+
+interface MyScheduleViewProps {
+  activeDivision: DivisionId;
+  divisionLabel: string;
+  onSelectDivision: (division: DivisionId) => void;
+  jobs: CrewJob[];
+  allJobs: CrewJob[];
+  myJob: CrewJob | null;
+  pinnedMyJobId: string | null;
+  resolveAssignmentCode: (
+    rawCode: string,
+    options?: {
+      service?: TrainServiceType;
+      dayCode?: DayCode;
+      isHoliday?: boolean;
+      targetDate?: string;
+      role?: string;
+    }
+  ) => ResolvedTrainLookup;
+  getOffDutyTime: OffDutyLookupFn;
+  onSelectMyJob: (jobId: string, targetDivision?: DivisionId) => void;
+  onTogglePinMyJob: (jobId: string) => void;
+  onSelectJobDetail: (job: CrewJob) => void;
+  onOpenImport: () => void;
+  getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob;
+  isLoading?: boolean;
+}
+
+export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
+  activeDivision,
+  divisionLabel,
+  onSelectDivision,
+  jobs,
+  allJobs,
+  myJob,
+  pinnedMyJobId,
+  resolveAssignmentCode,
+  getOffDutyTime,
+  onSelectMyJob,
+  onTogglePinMyJob,
+  onSelectJobDetail,
+  onOpenImport,
+  getJobForDate,
+  isLoading,
+}) => {
+  const todayStr = useMemo(() => toISODate(new Date()), []);
+  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+
+  const scheduleHeading = useMemo(() => {
+    if (selectedDate === todayStr) return "Today's Schedule";
+    const picked = parseISODate(selectedDate);
+    const today = parseISODate(todayStr);
+    const includeYear = picked.getFullYear() !== today.getFullYear();
+    const label = picked.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+      ...(includeYear ? { year: 'numeric' } : {}),
+    });
+    return `${label} Schedule`;
+  }, [selectedDate, todayStr]);
+  const [jobPickerOpen, setJobPickerOpen] = useState(false);
+  const [jobQuery, setJobQuery] = useState('');
+  const [expandedLegs, setExpandedLegs] = useState<Record<string, boolean>>({});
+  const [regularScheduleOpen, setRegularScheduleOpen] = useState(false);
+  const [holidayScheduleOpen, setHolidayScheduleOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (allJobs.length === 0) {
+      setJobPickerOpen(false);
+      setJobQuery('');
+      setExpandedLegs({});
+    }
+  }, [allJobs.length]);
+
+  const filteredPickerJobs = useMemo(() => {
+    const q = jobQuery.trim().toLowerCase();
+    const normalizeCompact = (val: string) => val.toLowerCase().replace(/[()\-–—_/\s]+/g, '');
+    const stripLeadingZeros = (val: string) => val.replace(/(^|[^0-9])0+(?=[0-9])/g, '$1');
+    const normalizeFlexible = (val: string) => normalizeCompact(stripLeadingZeros(val));
+    const matchesField = (
+      targetCompact: string,
+      targetFlex: string,
+      queryCompact: string,
+      queryFlex: string
+    ) => {
+      if (targetCompact.includes(queryCompact)) return true;
+      if (queryCompact === queryFlex) return targetFlex.includes(queryFlex);
+      return targetFlex === queryFlex;
+    };
+
+    const qCompact = normalizeCompact(q);
+    const qFlex = normalizeFlexible(q);
+    // When browsing without a search query, prioritize active division jobs;
+    // when searching, search across the entire unified pooled Crew Board database.
+    const pool = qCompact ? allJobs : jobs.length > 0 ? jobs : allJobs;
+    if (!qCompact) return pool.slice(0, 40);
+
+    const qTokens = q
+      .replace(/[()]/g, ' ')
+      .split(/\s+/)
+      .map((t) => ({
+        compact: normalizeCompact(t),
+        flex: normalizeFlexible(t),
+      }))
+      .filter((t) => t.compact.length > 0);
+
+    const matched: Array<{ job: CrewJob; rank: number; divRank: number }> = [];
+
+    for (const j of pool) {
+      const symCompact = normalizeCompact(j.symbol);
+      const symFlex = normalizeFlexible(j.symbol);
+      const roleCompact = normalizeCompact(j.role);
+      const roleFlex = normalizeFlexible(j.role);
+      const termCompact = normalizeCompact(j.terminal);
+      const termFlex = normalizeFlexible(j.terminal);
+      const symRoleCompact = `${symCompact}${roleCompact}`;
+      const symRoleFlex = `${symFlex}${roleFlex}`;
+
+      let isMatch =
+        matchesField(symCompact, symFlex, qCompact, qFlex) ||
+        matchesField(roleCompact, roleFlex, qCompact, qFlex) ||
+        matchesField(termCompact, termFlex, qCompact, qFlex) ||
+        matchesField(symRoleCompact, symRoleFlex, qCompact, qFlex);
+
+      if (!isMatch) {
+        isMatch = j.regularSchedules.some((r) => {
+          const assignCompact = normalizeCompact(r.assignment);
+          const assignFlex = normalizeFlexible(r.assignment);
+          const dutyCompact = normalizeCompact(r.onDuty);
+          const dutyFlex = normalizeFlexible(r.onDuty);
+          const hosCompact = normalizeCompact(formatHosType(r.hos, j.fraHosType));
+          return (
+            r.assignment.toLowerCase().includes(q) ||
+            matchesField(assignCompact, assignFlex, qCompact, qFlex) ||
+            r.onDuty.toLowerCase().includes(q) ||
+            matchesField(dutyCompact, dutyFlex, qCompact, qFlex) ||
+            (hosCompact.length > 0 && hosCompact === qCompact)
+          );
+        });
+      }
+
+      if (!isMatch) {
+        isMatch = j.holidaySchedules.some((h) => {
+          const assignCompact = normalizeCompact(h.assignment);
+          const assignFlex = normalizeFlexible(h.assignment);
+          const holCompact = normalizeCompact(h.holiday);
+          const holFlex = normalizeFlexible(h.holiday);
+          return (
+            matchesField(assignCompact, assignFlex, qCompact, qFlex) ||
+            matchesField(holCompact, holFlex, qCompact, qFlex)
+          );
+        });
+      }
+
+      if (!isMatch && qTokens.length > 1) {
+        const combinedCompact = [
+          symCompact,
+          roleCompact,
+          termCompact,
+          ...j.regularSchedules.map(
+            (r) =>
+              `${normalizeCompact(r.onDuty)} ${normalizeCompact(r.assignment)} ${normalizeCompact(formatHosType(r.hos, j.fraHosType))}`
+          ),
+          ...j.holidaySchedules.map(
+            (h) => `${normalizeCompact(h.holiday)} ${normalizeCompact(h.assignment)}`
+          ),
+        ].join(' ');
+
+        const combinedFlex = [
+          symFlex,
+          roleFlex,
+          termFlex,
+          ...j.regularSchedules.map(
+            (r) =>
+              `${normalizeFlexible(r.onDuty)} ${normalizeFlexible(r.assignment)} ${normalizeFlexible(formatHosType(r.hos, j.fraHosType))}`
+          ),
+          ...j.holidaySchedules.map(
+            (h) => `${normalizeFlexible(h.holiday)} ${normalizeFlexible(h.assignment)}`
+          ),
+        ].join(' ');
+
+        const flexTokenSet = new Set(combinedFlex.split(/\s+/).filter(Boolean));
+        isMatch = qTokens.every(
+          (tok) =>
+            combinedCompact.includes(tok.compact) ||
+            (tok.compact === tok.flex
+              ? combinedFlex.includes(tok.flex)
+              : flexTokenSet.has(tok.flex))
+        );
+      }
+
+      if (!isMatch) continue;
+
+      const isExactSymbol =
+        symCompact === qCompact ||
+        symFlex === qFlex ||
+        symRoleCompact === qCompact ||
+        symRoleFlex === qFlex;
+      const isSymbolPrefix =
+        symCompact.startsWith(qCompact) ||
+        (qCompact === qFlex && symFlex.startsWith(qFlex));
+      const rank = isExactSymbol ? 0 : isSymbolPrefix ? 1 : 2;
+      const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
+      const divRank = jobDiv === activeDivision ? 0 : 1;
+
+      matched.push({ job: j, rank, divRank });
+    }
+
+    matched.sort((a, b) => a.rank - b.rank || a.divRank - b.divRank);
+    return matched.slice(0, 40).map((m) => m.job);
+  }, [jobs, allJobs, jobQuery, activeDivision]);
+
+  const effectiveMyJob = useMemo(() => {
+    if (!myJob) return null;
+    return getJobForDate ? getJobForDate(myJob, selectedDate) : myJob;
+  }, [myJob, selectedDate, getJobForDate]);
+
+  const resolvedToday = useMemo(() => {
+    if (!effectiveMyJob) return null;
+    return resolveJobForDate(effectiveMyJob, selectedDate, [], null);
+  }, [effectiveMyJob, selectedDate]);
+
+  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
+
+  const weekRows = useMemo(() => {
+    if (!myJob) return [];
+    return weekDates.map((d) => {
+      const dateJob = getJobForDate ? getJobForDate(myJob, d) : myJob;
+      return resolveJobForDate(dateJob, d, [], null);
+    });
+  }, [myJob, weekDates, getJobForDate]);
+
+  const weekRowSummaries = useMemo(() => {
+    if (!myJob) return [];
+    return weekRows.map((row) => {
+      const isOff = row.status === 'RELIEF' || row.status === 'UNSCHEDULED';
+      const dateJob = getJobForDate ? getJobForDate(myJob, row.date) : myJob;
+      const offDuty = isOff
+        ? '—'
+        : getOffDutyTime(row.assignment, {
+            dayCode: row.dayCode,
+            isHoliday: row.status === 'HOLIDAY' || Boolean(row.holidayName),
+            role: dateJob.role,
+            targetDate: row.date,
+            onDuty: row.onDuty,
+            notes: dateJob.notes,
+          });
+      const durationMinutes = isOff ? null : calculateDurationMinutes(row.onDuty, offDuty);
+      const totalHours = formatDurationMinutes(durationMinutes);
+      return { row, offDuty, durationMinutes, totalHours };
+    });
+  }, [weekRows, myJob, getJobForDate, getOffDutyTime]);
+
+  const weeklyOvertimeHours = useMemo(() => {
+    const overtimeMinutes = calculateWeeklyOvertimeMinutes(
+      weekRowSummaries.map((item) => item.durationMinutes)
+    );
+    return formatDurationMinutes(overtimeMinutes);
+  }, [weekRowSummaries]);
+
+  const upcomingHolidays = useMemo(() => getUpcomingHolidays(todayStr, 9), [todayStr]);
+
+  const legs = useMemo(() => {
+    if (!resolvedToday) return [];
+    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return [];
+    return parseAssignmentLegs(resolvedToday.assignment);
+  }, [resolvedToday]);
+
+  const activeServiceType: TrainServiceType = useMemo(() => {
+    if (!resolvedToday) return 'WEEKDAY';
+    const isWeekendOrHoliday =
+      resolvedToday.dayCode === 'SAT' ||
+      resolvedToday.dayCode === 'SUN' ||
+      resolvedToday.status === 'HOLIDAY' ||
+      Boolean(resolvedToday.holidayName);
+    return isWeekendOrHoliday ? 'WEEKEND_HOLIDAY' : 'WEEKDAY';
+  }, [resolvedToday]);
+
+  const resolvedLegs = useMemo(() => {
+    if (!resolvedToday || !myJob) return [];
+    return legs.map((leg) => {
+      const lookup = resolveAssignmentCode(leg.code, {
+        service: activeServiceType,
+        dayCode: resolvedToday.dayCode,
+        isHoliday: resolvedToday.status === 'HOLIDAY' || Boolean(resolvedToday.holidayName),
+        targetDate: resolvedToday.date,
+        role: myJob.role,
+      });
+      const targetCode = lookup.train?.trainNumber || lookup.yardMove?.moveCode || leg.code;
+      const otherCrewCount = findJobsWorkingTrain(allJobs, targetCode, {
+        excludeJobId: myJob.id,
+        activeDayCode: resolvedToday.dayCode,
+        activeHolidayName: resolvedToday.holidayName,
+      }).length;
+      return { leg, lookup, otherCrewCount };
+    });
+  }, [legs, resolvedToday, myJob, allJobs, activeServiceType, resolveAssignmentCode]);
+
+  const toggleLegExpand = (legKey: string) => {
+    setExpandedLegs((prev) => ({ ...prev, [legKey]: !prev[legKey] }));
+  };
+
+  const allExpanded = useMemo(() => {
+    if (!myJob || !resolvedToday || resolvedLegs.length === 0) return false;
+    return resolvedLegs.every((_, i) => Boolean(expandedLegs[`${myJob.id}__${resolvedToday.date}__${i}`]));
+  }, [myJob, resolvedToday, resolvedLegs, expandedLegs]);
+
+  const toggleExpandAllLegs = () => {
+    if (!myJob || !resolvedToday) return;
+    const target = !allExpanded;
+    setExpandedLegs((prev) => {
+      const next = { ...prev };
+      resolvedLegs.forEach((_, i) => {
+        next[`${myJob.id}__${resolvedToday.date}__${i}`] = target;
+      });
+      return next;
+    });
+  };
+
+  const resolvedOffDuty = useMemo(() => {
+    if (!resolvedToday || !myJob) return '—';
+    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return '—';
+    const activeNotes = effectiveMyJob?.notes ?? myJob.notes;
+    return getOffDutyTime(resolvedToday.assignment, {
+      service: activeServiceType,
+      dayCode: resolvedToday.dayCode,
+      isHoliday: resolvedToday.status === 'HOLIDAY' || Boolean(resolvedToday.holidayName),
+      role: myJob.role,
+      targetDate: resolvedToday.date,
+      onDuty: resolvedToday.onDuty,
+      notes: activeNotes,
+    });
+  }, [resolvedToday, myJob, effectiveMyJob, activeServiceType, getOffDutyTime]);
+
+  const resolvedTotalHours = useMemo(() => {
+    if (!resolvedToday) return '—';
+    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return '—';
+    return calculateTotalHours(resolvedToday.onDuty, resolvedOffDuty);
+  }, [resolvedToday, resolvedOffDuty]);
+
+  const isPinnedMyJob = Boolean(myJob && pinnedMyJobId === myJob.id);
+
+  const divisionTabs = (
+    <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800">
+      <div role="tablist" aria-label="Job divisions" className="flex items-center gap-1">
+        {DIVISION_LIST.map((div) => {
+          const isActive = activeDivision === div.id;
+          return (
+            <button
+              key={div.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => {
+                onSelectDivision(div.id);
+                setJobPickerOpen(false);
+                setJobQuery('');
+              }}
+              className={`relative px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                isActive
+                  ? 'text-blue-700 dark:text-blue-400'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              {div.shortLabel}
+              {isActive && (
+                <span className="absolute inset-x-0 -bottom-px h-0.5 bg-blue-600 dark:bg-blue-400" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center pb-1.5 sm:pb-0">
+        {myJob ? (
+          <button
+            type="button"
+            onClick={() => onTogglePinMyJob(myJob.id)}
+            title={isPinnedMyJob ? 'Saved as My Job — click to unsave' : 'Save this job as My Job'}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              isPinnedMyJob
+                ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Star className={`h-3.5 w-3.5 ${isPinnedMyJob ? 'fill-current' : ''}`} />
+            Save Job
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            title="Load a Crew Board source to save a job"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-400 opacity-60 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500"
+          >
+            <Star className="h-3.5 w-3.5" />
+            Save Job
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  if (!myJob || !resolvedToday) {
+    if (isLoading && allJobs.length === 0) {
+      return (
+        <div className="space-y-6">
+          {divisionTabs}
+          <section className="rounded-lg border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Loading Crew Board...
+            </p>
+          </section>
+        </div>
+      );
+    }
+
+    const selectedHolidayName = getHolidayNameForDate(selectedDate);
+
+    return (
+      <div className="space-y-6">
+        {divisionTabs}
+
+        {/* Control Bar preserved with interactive job search dropdown */}
+        <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setJobPickerOpen((o) => !o)}
+                className="flex min-h-[44px] max-w-full items-center gap-3 rounded-md border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-500 transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 dark:hover:border-slate-600 sm:h-10 sm:min-h-0"
+              >
+                <span className="font-mono font-semibold text-slate-400 dark:text-slate-500">
+                  No Job Loaded
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="truncate text-xs text-slate-500 dark:text-slate-400">{divisionLabel}</span>
+                <Search className="ml-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
+
+              {jobPickerOpen && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setJobPickerOpen(false)} />
+                  <div className="absolute left-0 top-12 z-30 w-[calc(100vw-2.5rem)] max-w-sm rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900 sm:w-96 sm:max-w-none">
+                    <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-slate-400 sm:top-2.5" />
+                        <input
+                          type="text"
+                          autoFocus
+                          value={jobQuery}
+                          onChange={(e) => setJobQuery(e.target.value)}
+                          placeholder="Search symbol DO-01, train 6612, or terminal..."
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:py-1.5 sm:text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredPickerJobs.length === 0 ? (
+                        <div className="p-4 text-center">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {allJobs.length === 0
+                              ? 'No Crew Board sources loaded.'
+                              : 'No matching jobs found.'}
+                          </p>
+                          {allJobs.length === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setJobPickerOpen(false);
+                                onOpenImport();
+                              }}
+                              className="mt-2.5 inline-flex h-8 items-center rounded-md bg-blue-700 px-3 text-xs font-medium text-white hover:bg-blue-800"
+                            >
+                              Go to Local Files
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        filteredPickerJobs.map((j) => {
+                          const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
+                          return (
+                            <button
+                              key={j.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectMyJob(j.id, jobDiv);
+                                setJobPickerOpen(false);
+                                setJobQuery('');
+                              }}
+                              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                    {j.symbol}
+                                  </span>
+                                  <span className="font-mono text-xs text-slate-500">{j.role}</span>
+                                  <span className="text-xs text-slate-400">·</span>
+                                  <span className="truncate text-xs text-slate-500">{j.terminal}</span>
+                                  {jobDiv !== activeDivision && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                      {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                                  {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
+                                </div>
+                              </div>
+                              <span className="ml-2 shrink-0 font-mono text-xs text-slate-500">
+                                {formatHosType(j.regularSchedules[0]?.hos, j.fraHosType)}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={selectedDate === todayStr}
+              onClick={() => setSelectedDate(todayStr)}
+              className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                selectedDate === todayStr
+                  ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              Today
+            </button>
+
+            <div className="flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDays(selectedDate, -1))}
+                aria-label="Previous day"
+                className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <div className="relative flex min-w-0 items-center border-x border-slate-200 px-2.5 dark:border-slate-800">
+                <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
+                  }}
+                  className="h-11 min-w-0 bg-transparent font-mono text-base font-medium text-slate-900 outline-none dark:text-slate-100 sm:h-9 sm:text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDays(selectedDate, 1))}
+                aria-label="Next day"
+                className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Selected Day Schedule Shell Preserved */}
+        <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              {scheduleHeading}
+            </h2>
+          </div>
+
+          <div className="flex flex-col gap-4 border-b border-slate-200 px-6 py-5 dark:border-slate-800 md:flex-row md:items-start md:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  {divisionLabel}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>No Crew Board Source Loaded</span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <h3 className="font-mono text-2xl font-bold tracking-tight text-slate-400 dark:text-slate-500 sm:text-3xl">
+                  —
+                </h3>
+                <span className="text-base font-medium text-slate-600 dark:text-slate-300">
+                  {formatReadableDate(selectedDate)}
+                </span>
+                {selectedHolidayName && (
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-400">
+                    <CalendarClock className="h-4 w-4 shrink-0" />
+                    Holiday ({selectedHolidayName})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+                —
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+                —
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Total Hours
+              </div>
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+                —
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">HOS Type</div>
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+                —
+              </div>
+            </div>
+            <div className="px-5 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Relief Days
+              </div>
+              <div className="mt-1 font-mono text-base font-medium text-slate-400 dark:text-slate-500">
+                —
+              </div>
+            </div>
+          </div>
+
+          <div className="px-6 py-5">
+            <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
+              Daily Assignment
+            </h3>
+            <div className="mt-2 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Upload a {divisionLabel} Crew Board PDF or Word file in Local Files to
+                populate jobs and daily assignments.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenImport}
+                className="inline-flex h-9 shrink-0 items-center rounded-md bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
+              >
+                Go to Local Files
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 7-Day Weekly Schedule Grid Preserved */}
+        <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Weekly Schedule
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+            <div>
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  {divisionLabel}
+                </h3>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Overtime:{' '}
+                  <span className="font-mono text-sm font-semibold tabular-nums text-slate-400 dark:text-slate-500">
+                    —
+                  </span>
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Week of {formatReadableDate(weekDates[0])} through{' '}
+                {formatReadableDate(weekDates[6])}
+              </p>
+            </div>
+            <div className="no-print flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDays(selectedDate, -7))}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev Week
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDate(addDays(selectedDate, 7))}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Next Week
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                  <th className="px-6 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Day</th>
+                  <th className="px-4 py-2.5">On Duty</th>
+                  <th className="px-4 py-2.5">Off Duty</th>
+                  <th className="px-4 py-2.5">Total Hours</th>
+                  <th className="px-4 py-2.5">HOS</th>
+                  <th className="px-4 py-2.5">Assignment</th>
+                  <th className="px-6 py-2.5">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {weekDates.map((d) => {
+                  const isSelected = d === selectedDate;
+                  const isToday = d === todayStr;
+                  const rowHoliday = getHolidayNameForDate(d);
+                  return (
+                    <tr
+                      key={d}
+                      onClick={() => setSelectedDate(d)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="whitespace-nowrap px-6 py-3 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+                        {d}
+                        {isToday && (
+                          <span className="ml-2 font-sans text-xs font-semibold text-blue-700 dark:text-blue-400">
+                            Today
+                          </span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {getDayCodeFromDate(d)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-sm text-slate-400">
+                        —
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-sm text-slate-400">
+                        —
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-sm text-slate-400">
+                        —
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-400">
+                        —
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-400">—</td>
+                      <td className="whitespace-nowrap px-6 py-3 text-xs">
+                        {rowHoliday ? (
+                          <span className="font-medium text-amber-700 dark:text-amber-400">
+                            Holiday · {rowHoliday}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">No source</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Regular & Holiday Schedule Cards Preserved with Full Interactive Accordions */}
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+          <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setRegularScheduleOpen((open) => !open)}
+              aria-expanded={regularScheduleOpen}
+              className={`flex w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                regularScheduleOpen
+                  ? 'rounded-t-lg border-b border-slate-200 dark:border-slate-800'
+                  : 'rounded-lg'
+              }`}
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Regular Schedule
+                  </h3>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Relief Days: <span className="font-mono font-medium">—</span>
+                </p>
+              </div>
+              {regularScheduleOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
+            </button>
+            {regularScheduleOpen && (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                      <th className="px-6 py-2">On Duty</th>
+                      <th className="px-4 py-2">Off Duty</th>
+                      <th className="px-4 py-2">Total Hours</th>
+                      <th className="px-4 py-2">Days</th>
+                      <th className="px-3 py-2">HOS</th>
+                      <th className="px-4 py-2">Assignment</th>
+                    </tr>
+                  </thead>
+                </table>
+                <div className="px-6 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No Crew Board source loaded for {divisionLabel}.
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setHolidayScheduleOpen((open) => !open)}
+              aria-expanded={holidayScheduleOpen}
+              className={`flex w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                holidayScheduleOpen
+                  ? 'rounded-t-lg border-b border-slate-200 dark:border-slate-800'
+                  : 'rounded-lg'
+              }`}
+            >
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Holiday Schedule
+                  </h3>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Working Holidays: <span className="font-mono font-medium">—</span>
+                </p>
+              </div>
+              {holidayScheduleOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
+            </button>
+            {holidayScheduleOpen && (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                        <th className="px-6 py-2">Holiday</th>
+                        <th className="px-4 py-2">On Duty</th>
+                        <th className="px-4 py-2">Off Duty</th>
+                        <th className="px-4 py-2">Total Hours</th>
+                        <th className="px-3 py-2">HOS</th>
+                        <th className="px-4 py-2">Assignment</th>
+                      </tr>
+                    </thead>
+                  </table>
+                  <div className="px-6 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No Crew Board source loaded for {divisionLabel}.
+                  </div>
+                </div>
+                {upcomingHolidays.length > 0 && (
+                  <div className="no-print border-t border-slate-100 px-6 py-3 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                      <span className="font-medium text-slate-500 dark:text-slate-400">
+                        Jump to:
+                      </span>
+                      {upcomingHolidays.map((uh) => (
+                        <button
+                          key={uh.date}
+                          type="button"
+                          onClick={() => setSelectedDate(uh.date)}
+                          className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+                        >
+                          {uh.name} ({uh.date.slice(5)})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  const activeJob = effectiveMyJob ?? myJob;
+  const workingHolidayNames = Array.from(
+    new Set(activeJob.holidaySchedules.map((h) => h.holiday).filter(Boolean))
+  );
+  const workingHolidaySet = new Set(workingHolidayNames.map((name) => name.toLowerCase()));
+  const upcomingWorkingHolidays = upcomingHolidays.filter((uh) =>
+    workingHolidaySet.has(uh.name.toLowerCase())
+  );
+
+  const renderStatusLabel = (status: typeof resolvedToday.status) => {
+    switch (status) {
+      case 'SCHEDULED':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            Scheduled Duty
+          </span>
+        );
+      case 'HOLIDAY':
+        return (
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-400">
+            <CalendarClock className="h-4 w-4 shrink-0" />
+            Holiday Schedule ({resolvedToday.holidayName})
+          </span>
+        );
+      case 'RELIEF':
+        return (
+          <span className="inline-flex items-center text-sm font-medium text-slate-600 dark:text-slate-400">
+            Relief Day
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            Not Scheduled
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {divisionTabs}
+      {/* Control Bar: Active Job Switcher + Date Navigation + Holiday Preview */}
+      <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Job Selector Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setJobPickerOpen((o) => !o)}
+              className="flex min-h-[44px] max-w-full items-center gap-2.5 rounded-md border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-900 transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:border-slate-600 sm:h-10 sm:min-h-0 sm:gap-3"
+            >
+              <span className="shrink-0 font-mono font-semibold text-blue-700 dark:text-blue-400">
+                {myJob.symbol}
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="shrink-0 font-mono text-xs text-slate-700 dark:text-slate-300">
+                {myJob.role}
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="max-w-[140px] truncate text-slate-600 dark:text-slate-400 sm:max-w-[190px]">
+                {myJob.terminal}
+              </span>
+              <Search className="ml-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
+            </button>
+
+            {jobPickerOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setJobPickerOpen(false)} />
+                <div className="absolute left-0 top-12 z-30 w-[calc(100vw-2.5rem)] max-w-sm rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900 sm:w-96 sm:max-w-none">
+                  <div className="border-b border-slate-200 p-2.5 dark:border-slate-800">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-slate-400 sm:top-2.5" />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={jobQuery}
+                        onChange={(e) => setJobQuery(e.target.value)}
+                        placeholder="Search symbol DO-01, train 6612, or terminal..."
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:py-1.5 sm:text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredPickerJobs.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-500">
+                        No matching jobs found.
+                      </div>
+                    ) : (
+                      filteredPickerJobs.map((j) => {
+                        const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
+                        return (
+                        <button
+                          key={j.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectMyJob(j.id, jobDiv);
+                            setJobPickerOpen(false);
+                            setJobQuery('');
+                          }}
+                          className={`flex w-full items-center justify-between px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
+                            j.id === myJob.id ? 'bg-blue-50/70 dark:bg-blue-950/40' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                {j.symbol}
+                              </span>
+                              <span className="font-mono text-xs text-slate-500">{j.role}</span>
+                              <span className="text-xs text-slate-400">·</span>
+                              <span className="truncate text-xs text-slate-500">{j.terminal}</span>
+                              {jobDiv !== activeDivision && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                              {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
+                            </div>
+                          </div>
+                          <span className="ml-2 shrink-0 font-mono text-xs text-slate-500">
+                            {formatHosType(j.regularSchedules[0]?.hos, j.fraHosType)}
+                          </span>
+                        </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Date Picker */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={selectedDate === todayStr}
+            onClick={() => setSelectedDate(todayStr)}
+            className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              selectedDate === todayStr
+                ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            Today
+          </button>
+
+          <div className="flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
+            <button
+              type="button"
+              onClick={() => setSelectedDate(addDays(selectedDate, -1))}
+              aria-label="Previous day"
+              className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <div className="relative flex min-w-0 items-center border-x border-slate-200 px-2.5 dark:border-slate-800">
+              <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedDate(e.target.value);
+                }}
+                className="h-11 min-w-0 bg-transparent font-mono text-base font-medium text-slate-900 outline-none dark:text-slate-100 sm:h-9 sm:text-xs"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedDate(addDays(selectedDate, 1))}
+              aria-label="Next day"
+              className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Dominant Focal Anchor: Selected Day's Resolved Assignment */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            {scheduleHeading}
+          </h2>
+        </div>
+        <div className="flex flex-col gap-4 border-b border-slate-200 px-6 py-5 dark:border-slate-800 md:flex-row md:items-start md:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-700 dark:text-slate-300">{activeJob.terminal}</span>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <h3 className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                {activeJob.symbol} {activeJob.role}
+              </h3>
+              <span className="text-base font-medium text-slate-600 dark:text-slate-300">
+                {formatReadableDate(resolvedToday.date)}
+              </span>
+              {renderStatusLabel(resolvedToday.status)}
+            </div>
+          </div>
+        </div>
+
+        {/* Key Operational Readout Row */}
+        <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
+          <div className="px-5 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+              {resolvedToday.onDuty}
+            </div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+              {resolvedOffDuty}
+            </div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Total Hours
+            </div>
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+              {resolvedTotalHours}
+            </div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">HOS Type</div>
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+              {resolvedToday.hos || '—'}
+            </div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Relief Days</div>
+            <div className="mt-1 font-mono text-base font-medium text-slate-900 dark:text-slate-100">
+              {activeJob.reliefDaysLabel || 'None'}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              {activeJob.holidaySchedules.length} holiday schedules listed
+            </div>
+          </div>
+        </div>
+
+        {/* Assignment Breakdown Section */}
+        <div className="px-6 py-5">
+          <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
+            Daily Assignment
+          </h3>
+
+          <div className="mt-2 font-mono text-lg font-semibold leading-relaxed text-slate-900 dark:text-white">
+            {resolvedToday.assignment}
+          </div>
+
+          {resolvedToday.note && (
+            <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+              Note: {resolvedToday.note}
+            </p>
+          )}
+
+          {/* Structured Train Numbers & Station Stops List (dash-delimited) */}
+          {resolvedLegs.length > 0 && resolvedLegs[0].leg.kind !== 'INSTRUCTION' && (
+            <div className="mt-5">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Daily Train Sequence ({resolvedLegs.length}{' '}
+                  {resolvedLegs.length === 1 ? 'train' : 'trains'} in order · click any train number
+                  to view station stops and other working jobs)
+                </div>
+                <div className="no-print flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={toggleExpandAllLegs}
+                    className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
+                  >
+                    {allExpanded ? 'Collapse All' : 'Expand All'}
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-y border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                      <th className="w-12 px-3 py-2">Leg</th>
+                      <th className="w-32 px-3 py-2">Train Number</th>
+                      <th className="px-3 py-2">Route & Schedule</th>
+                      <th className="w-44 px-3 py-2 text-right">Stops & Crew</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {resolvedLegs.map(({ leg: task, lookup, otherCrewCount }, i) => {
+                      const taskKey = `${myJob.id}__${resolvedToday.date}__${i}`;
+                      const isExpanded = Boolean(expandedLegs[taskKey]);
+                      const stopCount = lookup.train
+                        ? lookup.train.stops.filter((s) => s.isStop).length
+                        : 0;
+                      const hasDetails = Boolean(lookup.train || lookup.yardMove || otherCrewCount > 0);
+
+                      const railLine = lookup.train ? resolveTrainRailLine(lookup.train) : null;
+
+                      return (
+                        <React.Fragment key={`${task.code}-${i}`}>
+                          <tr
+                            onClick={() => toggleLegExpand(taskKey)}
+                            className={`cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                              railLine ? `border-l-4 ${railLine.borderLeftClass}` : ''
+                            } ${
+                              isExpanded ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                            }`}
+                          >
+                            <td className="px-3 py-2.5 font-mono text-xs tabular-nums text-slate-500">
+                              {String(task.index).padStart(2, '0')}
+                            </td>
+                            <td
+                              className={`${
+                                task.code.length > 18 ? 'min-w-[14rem]' : 'whitespace-nowrap'
+                              } px-3 py-2.5 font-mono font-semibold text-blue-700 dark:text-blue-400`}
+                            >
+                              <div>{task.code}</div>
+                              {lookup.train && lookup.normalizedCode !== task.code.toUpperCase() && (
+                                <div className="font-sans text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                  Train {lookup.normalizedCode}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-xs text-slate-700 dark:text-slate-300">
+                              {lookup.train && railLine ? (
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium text-slate-900 dark:text-slate-100">
+                                    <span>{lookup.train.origin}</span>
+                                    <span className="font-mono tabular-nums text-slate-500">
+                                      {lookup.train.departTime}
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 text-slate-400" />
+                                    <span>{lookup.train.destination}</span>
+                                    <span className="font-mono tabular-nums text-slate-500">
+                                      {lookup.train.arriveTime}
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span
+                                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${railLine.bgClass} ${railLine.textOnBgClass}`}
+                                    >
+                                      {railLine.name}
+                                    </span>
+                                    <span>· {DIRECTION_LABELS[lookup.train.direction]}</span>
+                                    {lookup.modifierNote ? <span>· {lookup.modifierNote}</span> : null}
+                                  </div>
+                                </div>
+                              ) : lookup.yardMove ? (
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium text-slate-900 dark:text-slate-100">
+                                    <span>{lookup.yardMove.departLocation}</span>
+                                    <span className="font-mono tabular-nums text-slate-500">
+                                      {lookup.yardMove.departTime}
+                                    </span>
+                                    <ArrowRight className="h-3 w-3 text-slate-400" />
+                                    <span>{lookup.yardMove.arriveLocation}</span>
+                                    <span className="font-mono tabular-nums text-slate-500">
+                                      {lookup.yardMove.arriveTime}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                    Hoboken Yard / Fuel Move
+                                    {lookup.yardMove.equipment ? ` · ${lookup.yardMove.equipment}` : ''}
+                                    {lookup.yardMove.toTrain ? ` · For Train ${lookup.yardMove.toTrain}` : ''}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-slate-500 dark:text-slate-400">
+                                  {lookup.modifierNote || task.label}
+                                </div>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-xs">
+                              <span
+                                className={`inline-flex items-center gap-1 font-medium ${
+                                  hasDetails
+                                    ? 'text-blue-700 dark:text-blue-400'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {lookup.train
+                                  ? `${stopCount} stops`
+                                  : lookup.yardMove
+                                    ? 'Move'
+                                    : 'Info'}
+                                {otherCrewCount > 0 && (
+                                  <span className="text-slate-500 dark:text-slate-400">
+                                    · {otherCrewCount} {otherCrewCount === 1 ? 'job' : 'jobs'}
+                                  </span>
+                                )}
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-slate-50/40 dark:bg-slate-950/30">
+                              <td colSpan={4} className="px-3 py-3 sm:px-5">
+                                <TrainStopsPanel
+                                  train={lookup.train}
+                                  yardMove={lookup.yardMove}
+                                  alternateVariants={lookup.alternateVariants}
+                                  modifierNote={lookup.modifierNote}
+                                  rawCode={task.code}
+                                  allJobs={allJobs}
+                                  currentJobId={myJob.id}
+                                  activeDayCode={resolvedToday.dayCode}
+                                  activeHolidayName={resolvedToday.holidayName}
+                                  onSelectJobDetail={onSelectJobDetail}
+                                  compact
+                                />
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeJob.notes.length > 0 && (
+            <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Job Bulletin Notes
+              </div>
+              <ul className="mt-1 space-y-1 font-mono text-xs text-slate-700 dark:text-slate-300">
+                {activeJob.notes.map((n, idx) => (
+                  <li key={idx}>{n}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 7-Day Weekly Schedule Grid */}
+      <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Weekly Schedule
+          </h2>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
+          <div>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h3 className="font-mono text-base font-semibold text-slate-900 dark:text-white">
+                {myJob.symbol} {myJob.role}
+              </h3>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Overtime:{' '}
+                <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                  {weeklyOvertimeHours}
+                </span>
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Week of {formatReadableDate(weekDates[0])} through {formatReadableDate(weekDates[6])}
+            </p>
+          </div>
+          <div className="no-print flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedDate(addDays(selectedDate, -7))}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Prev Week
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDate(addDays(selectedDate, 7))}
+              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Next Week
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                <th className="px-6 py-2.5">Date</th>
+                <th className="px-4 py-2.5">Day</th>
+                <th className="px-4 py-2.5">On Duty</th>
+                <th className="px-4 py-2.5">Off Duty</th>
+                <th className="px-4 py-2.5">Total Hours</th>
+                <th className="px-4 py-2.5">HOS</th>
+                <th className="px-4 py-2.5">Assignment</th>
+                <th className="px-6 py-2.5">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours }) => {
+                const isSelected = row.date === selectedDate;
+                const isToday = row.date === todayStr;
+                return (
+                  <tr
+                    key={row.date}
+                    onClick={() => setSelectedDate(row.date)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
+                    <td className="whitespace-nowrap px-6 py-3 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+                      {row.date}
+                      {isToday && (
+                        <span className="ml-2 font-sans text-xs font-semibold text-blue-700 dark:text-blue-400">
+                          Today
+                        </span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {row.dayCode}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm font-medium tabular-nums text-slate-900 dark:text-white">
+                      {row.onDuty}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                      {rowOffDuty}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                      {rowTotalHours}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                      {row.hos || '—'}
+                    </td>
+                    <td className="max-w-md truncate px-4 py-3 font-mono text-xs text-slate-800 dark:text-slate-200">
+                      {row.assignment}
+                    </td>
+                    <td className="whitespace-nowrap px-6 py-3 text-xs">
+                      {row.status === 'SCHEDULED' && (
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          Scheduled
+                        </span>
+                      )}
+                      {row.status === 'HOLIDAY' && (
+                        <span className="font-medium text-amber-700 dark:text-amber-400">
+                          Holiday · {row.holidayName}
+                        </span>
+                      )}
+                      {row.status === 'RELIEF' && (
+                        <span className="text-slate-500 dark:text-slate-400">Relief Day</span>
+                      )}
+                      {row.status === 'UNSCHEDULED' && (
+                        <span className="text-slate-400">Unscheduled</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Complete Job Specification: Regular Patterns & Holiday Schedule */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setRegularScheduleOpen((open) => !open)}
+            aria-expanded={regularScheduleOpen}
+            className={`flex w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+              regularScheduleOpen
+                ? 'rounded-t-lg border-b border-slate-200 dark:border-slate-800'
+                : 'rounded-lg'
+            }`}
+          >
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Regular Schedule
+                </h3>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Relief Days:{' '}
+                <span className="font-mono font-medium">{activeJob.reliefDaysLabel || 'None'}</span>
+              </p>
+            </div>
+            {regularScheduleOpen ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            )}
+          </button>
+          {regularScheduleOpen &&
+            (activeJob.regularSchedules.length === 0 ? (
+              <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                No regular weekly assignments listed for {activeJob.symbol} ({activeJob.role}).
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                      <th className="px-6 py-2">On Duty</th>
+                      <th className="px-4 py-2">Off Duty</th>
+                      <th className="px-4 py-2">Total Hours</th>
+                      <th className="px-4 py-2">Days</th>
+                      <th className="px-3 py-2">HOS</th>
+                      <th className="px-4 py-2">Assignment</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeJob.regularSchedules.map((r) => {
+                      const rowOffDuty = getOffDutyTime(r.assignment, {
+                        days: r.days,
+                        role: activeJob.role,
+                        targetDate: selectedDate,
+                        onDuty: r.onDuty,
+                        notes: activeJob.notes,
+                      });
+                      const rowTotalHours = calculateTotalHours(r.onDuty, rowOffDuty);
+                      return (
+                        <tr key={r.id}>
+                          <td className="whitespace-nowrap px-6 py-2.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                            {r.onDuty}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {rowOffDuty}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            {rowTotalHours}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-700 dark:text-slate-300">
+                            {r.daysLabel}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            {formatHosType(r.hos, activeJob.fraHosType) || '—'}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                            {r.assignment}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setHolidayScheduleOpen((open) => !open)}
+            aria-expanded={holidayScheduleOpen}
+            className={`flex w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+              holidayScheduleOpen
+                ? 'rounded-t-lg border-b border-slate-200 dark:border-slate-800'
+                : 'rounded-lg'
+            }`}
+          >
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Holiday Schedule
+                </h3>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Working Holidays:{' '}
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  {workingHolidayNames.length > 0 ? workingHolidayNames.join(', ') : 'None'}
+                </span>
+              </p>
+            </div>
+            {holidayScheduleOpen ? (
+              <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            )}
+          </button>
+
+          {holidayScheduleOpen && (
+            <>
+              {activeJob.holidaySchedules.length === 0 ? (
+                <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No holiday overrides listed on the crewboard for {activeJob.symbol} ({activeJob.role}).
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                        <th className="px-6 py-2">Holiday</th>
+                        <th className="px-4 py-2">On Duty</th>
+                        <th className="px-4 py-2">Off Duty</th>
+                        <th className="px-4 py-2">Total Hours</th>
+                        <th className="px-3 py-2">HOS</th>
+                        <th className="px-4 py-2">Assignment</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {activeJob.holidaySchedules.map((h) => {
+                        const rowOffDuty = getOffDutyTime(h.assignment, {
+                          isHoliday: true,
+                          role: activeJob.role,
+                          targetDate: selectedDate,
+                          onDuty: h.onDuty,
+                          notes: activeJob.notes,
+                        });
+                        const rowTotalHours = calculateTotalHours(h.onDuty, rowOffDuty);
+                        return (
+                          <tr key={h.id}>
+                            <td className="whitespace-nowrap px-6 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                              {h.holiday}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                              {h.onDuty}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {rowOffDuty}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {rowTotalHours}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                              {formatHosType(h.hos, activeJob.fraHosType) || '—'}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                              {h.assignment}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Upcoming working holidays quick jump strip */}
+              {upcomingWorkingHolidays.length > 0 && (
+                <div className="no-print border-t border-slate-100 px-6 py-3 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                    <span className="font-medium text-slate-500 dark:text-slate-400">Jump to:</span>
+                    {upcomingWorkingHolidays.map((uh) => (
+                      <button
+                        key={uh.date}
+                        type="button"
+                        onClick={() => setSelectedDate(uh.date)}
+                        className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+                      >
+                        {uh.name} ({uh.date.slice(5)})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};
