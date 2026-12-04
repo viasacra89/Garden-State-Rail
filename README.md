@@ -1,5 +1,10 @@
 Vibecoded AI slop
 
+Users must upload their own Crewboards, Schedules, Bulletins, etc.
+This only extrapolates the information, organizing it in a user friendly way.
+
 Feel free to use, modify, or distribute
 
 If you like this, donate to People for Animals
+
+Not affiliated with, endorsed by, or connected to NJ Transit
