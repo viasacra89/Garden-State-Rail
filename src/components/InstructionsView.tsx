@@ -25,7 +25,10 @@ export const InstructionsView: React.FC = () => {
 
         <div className="space-y-1.5">
           <p>This PWA is free for perpetuity, it is for the good of all.</p>
-          <p>Information should be shared freely, access is for all Trainmen.</p>
+          <p>Feel free to take any ideas from here.</p>
+          <p>
+            Information about Garden State Rail should be shared freely, access is for all Trainmen.
+          </p>
           <p>Local storage, runs offline.</p>
           <p>No data shared, no data mined.</p>
           <p>Updates will come sporadically.</p>
@@ -39,7 +42,7 @@ export const InstructionsView: React.FC = () => {
             Because there is NO DATA PROVIDED, user must ensure all proper documentation is loaded,
             including any weekly changes that may occur to schedules.
           </p>
-          <p>There will be limited support, as that may violate guidelines.</p>
+          <p>There will be limited support, any requests should be made in Github.</p>
         </div>
 
         <div className="space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">

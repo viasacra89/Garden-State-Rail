@@ -25,6 +25,8 @@ import {
   MAX_TIMETABLE_FILES_PER_DIVISION,
   TimetableSourceState,
 } from '../hooks/useTimetableStore';
+import { MAX_ROSTER_FILES, SaveRosterPayload } from '../hooks/useRosterStore';
+import { RosterDocument } from '../types/roster';
 import { isSupportedUploadFile, isWordFile } from '../utils/uploadFileTypes';
 import {
   computeTwoSundaysAfterDate,
@@ -77,6 +79,7 @@ interface ImportExportViewProps {
   sources: Record<DivisionId, CrewBoardSourceState>;
   timetableSources: Record<DivisionId, TimetableSourceState>;
   bulletins: CrewBulletinEntry[];
+  roster: RosterDocument | null;
   todayIso: string;
   onImportSourceJobs: (
     source: DivisionId,
@@ -98,6 +101,8 @@ interface ImportExportViewProps {
   onRemoveBulletin: (bulletinId: string) => void;
   onRemoveSourceFile: (source: DivisionId, fileId: string) => void;
   onRemoveTimetableFile: (source: DivisionId, fileId: string) => void;
+  onSaveRoster: (payload: SaveRosterPayload) => void;
+  onRemoveRoster: () => void;
   onClearAllUploads: () => void;
 }
 
@@ -105,6 +110,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
   sources,
   timetableSources,
   bulletins,
+  roster,
   todayIso,
   onImportSourceJobs,
   onImportTimetable,
@@ -112,6 +118,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
   onRemoveBulletin,
   onRemoveSourceFile,
   onRemoveTimetableFile,
+  onSaveRoster,
+  onRemoveRoster,
   onClearAllUploads,
 }) => {
   const hobokenPdfInputRef = useRef<HTMLInputElement>(null);
@@ -119,10 +127,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
   const hobokenTimetableInputRef = useRef<HTMLInputElement>(null);
   const newarkTimetableInputRef = useRef<HTMLInputElement>(null);
   const bulletinInputRef = useRef<HTMLInputElement>(null);
+  const rosterInputRef = useRef<HTMLInputElement>(null);
 
   const [parsingSource, setParsingSource] = useState<DivisionId | null>(null);
   const [parsingTimetableSource, setParsingTimetableSource] = useState<DivisionId | null>(null);
   const [parsingBulletin, setParsingBulletin] = useState(false);
+  const [parsingRoster, setParsingRoster] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<{ cur: number; total: number } | null>(null);
 
   const [bulletinBatchLabel, setBulletinBatchLabel] = useState<string | null>(null);
@@ -135,7 +145,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     sources.newark.files.length +
     timetableSources.hoboken.files.length +
     timetableSources.newark.files.length +
-    bulletins.length;
+    bulletins.length +
+    (roster ? 1 : 0);
 
   React.useEffect(() => {
     if (totalLoadedCount === 0 && confirmDeleteKey) {
@@ -774,6 +785,85 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     }
   };
 
+  const handleRosterFileUpload = async (fileList: FileList | File[]) => {
+    const rawFiles = Array.from(fileList);
+    if (rawFiles.length === 0) return;
+
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    if (rawFiles.length > MAX_ROSTER_FILES) {
+      setErrorMessage('Only one Roster file can be uploaded at a time.');
+      return;
+    }
+
+    const file = rawFiles[0];
+    if (!isSupportedUploadFile(file)) {
+      setErrorMessage(
+        'Unsupported file format. Please choose a PDF or Microsoft Word (.docx / .doc) Roster file.'
+      );
+      return;
+    }
+
+    const { valid, oversized } = splitFilesBySizeLimit([file]);
+    if (oversized.length > 0 || valid.length === 0) {
+      setErrorMessage(formatOversizedFilesMessage(oversized));
+      return;
+    }
+
+    if (!/roster/i.test(file.name)) {
+      setErrorMessage(
+        `"${file.name}" cannot be uploaded here. Roster files must include the word "roster" in the file name.`
+      );
+      return;
+    }
+
+    setParsingRoster(true);
+    setPdfProgress({ cur: 0, total: 1 });
+    try {
+      const result = isWordFile(file)
+        ? await (await import('../utils/wordBrowserExtractor')).extractRosterFromWordFile(
+            file,
+            (cur, total) => {
+              setPdfProgress({ cur, total });
+            }
+          )
+        : await (await import('../utils/pdfBrowserExtractor')).extractRosterFromPdfFile(
+            file,
+            (cur, total) => {
+              setPdfProgress({ cur, total });
+            }
+          );
+
+      if (result.entries.length === 0) {
+        setErrorMessage(
+          `No roster entries (Rank, Name, Employee Number) were recognized in "${file.name}". Verify it uses a standard seniority roster layout.`
+        );
+        return;
+      }
+
+      onSaveRoster({
+        sourceFile: file.name,
+        title: result.title,
+        totalPages: result.totalPages,
+        entries: result.entries,
+      });
+
+      setStatusMessage(
+        `Loaded Roster (${result.entries.length.toLocaleString()} ${result.entries.length === 1 ? 'employee' : 'employees'}) from ${file.name}.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? `Failed to parse Roster file: ${err.message}`
+          : 'Failed to read Roster file.'
+      );
+    } finally {
+      setParsingRoster(false);
+      setPdfProgress(null);
+    }
+  };
+
   const renderStatusBadge = (
     effectiveIsoDate: string | null,
     isActiveFile: boolean
@@ -1314,6 +1404,130 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
         )}
       </section>
 
+      {/* Roster Source (Single File, Stored Separately) */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+          Roster
+        </h3>
+
+        <div className="mt-4">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (!parsingRoster && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                handleRosterFileUpload(e.dataTransfer.files);
+              }
+            }}
+            className="flex flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50 px-5 py-6 text-center dark:border-slate-700 dark:bg-slate-950/60"
+          >
+            <input
+              ref={rosterInputRef}
+              type="file"
+              accept={ACCEPTED_FILE_TYPES}
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  handleRosterFileUpload(e.target.files);
+                }
+                e.target.value = '';
+              }}
+            />
+            <FileUp className="h-6 w-6 text-slate-400" />
+            <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
+              Roster (PDF / Word)
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {parsingRoster
+                ? `Reading page ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
+                : `${roster ? 1 : 0} of ${MAX_ROSTER_FILES} file loaded · Filename must include "roster" · Max ${MAX_SOURCE_FILE_SIZE_MB} MB`}
+            </p>
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={parsingRoster}
+                onClick={() => {
+                  setConfirmDeleteKey(null);
+                  rosterInputRef.current?.click();
+                }}
+                className="h-9 rounded-md bg-blue-700 px-4 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+              >
+                {parsingRoster
+                  ? 'Extracting...'
+                  : roster
+                    ? 'Replace Roster File'
+                    : 'Add Roster File'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {roster && (
+          <div className="mt-4 rounded-md border border-slate-200 dark:border-slate-800">
+            <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                    {roster.title || 'Seniority Roster'}
+                  </span>
+                  <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                    Active
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {roster.entries.length.toLocaleString()}{' '}
+                    {roster.entries.length === 1 ? 'employee' : 'employees'}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                  {roster.sourceFile}
+                </p>
+              </div>
+
+              <div className="shrink-0">
+                {confirmDeleteKey !== 'roster-item' ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteKey('roster-item')}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRemoveRoster();
+                        if (rosterInputRef.current) {
+                          rosterInputRef.current.value = '';
+                        }
+                        setConfirmDeleteKey(null);
+                        setErrorMessage(null);
+                        setStatusMessage('Removed Roster file and cleared all stored Roster data.');
+                      }}
+                      className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                    >
+                      Confirm Remove
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteKey(null)}
+                      className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Delete All Uploaded Files */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1323,7 +1537,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {totalLoadedCount > 0
-                ? `Remove all ${totalLoadedCount} loaded ${totalLoadedCount === 1 ? 'file' : 'files'} (Crew Boards, Employee Schedules, and Bulletins) from local storage.`
+                ? `Remove all ${totalLoadedCount} loaded ${totalLoadedCount === 1 ? 'file' : 'files'} (Crew Boards, Employee Schedules, Bulletins, and Roster) from local storage.`
                 : 'No uploaded files are currently stored locally.'}
             </p>
           </div>
@@ -1336,7 +1550,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                   totalLoadedCount === 0 ||
                   parsingSource !== null ||
                   parsingTimetableSource !== null ||
-                  parsingBulletin
+                  parsingBulletin ||
+                  parsingRoster
                 }
                 onClick={() => setConfirmDeleteKey('delete-all-uploads')}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-red-900/70 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
@@ -1353,10 +1568,13 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                   type="button"
                   onClick={() => {
                     onClearAllUploads();
+                    if (rosterInputRef.current) {
+                      rosterInputRef.current.value = '';
+                    }
                     setConfirmDeleteKey(null);
                     setErrorMessage(null);
                     setStatusMessage(
-                      'Deleted all uploaded Crew Board, Employee Schedule, and Bulletin files.'
+                      'Deleted all uploaded Crew Board, Employee Schedule, Bulletin, and Roster files.'
                     );
                   }}
                   className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"

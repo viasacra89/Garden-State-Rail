@@ -34,6 +34,9 @@ const JobDetailDrawer = lazy(() =>
 const OvertimeDirectoryView = lazy(() =>
   import('./components/OvertimeDirectoryView').then((m) => ({ default: m.OvertimeDirectoryView }))
 );
+const RosterView = lazy(() =>
+  import('./components/RosterView').then((m) => ({ default: m.RosterView }))
+);
 const StationCodesView = lazy(() =>
   import('./components/StationCodesView').then((m) => ({ default: m.StationCodesView }))
 );
@@ -47,6 +50,7 @@ const VIEW_SUSPENSE_FALLBACK = (
   </div>
 );
 import { useCrewBoardStore } from './hooks/useCrewBoardStore';
+import { useRosterStore } from './hooks/useRosterStore';
 import { useTimetableStore } from './hooks/useTimetableStore';
 import { ALL_DAYS, DayCode, DIVISIONS, DivisionId } from './types/schedule';
 import { formatDaysLabel } from './utils/crewboardParser';
@@ -187,6 +191,7 @@ export default function App() {
 
   const store = useCrewBoardStore(activeDivision);
   const timetable = useTimetableStore();
+  const rosterStore = useRosterStore();
 
   const initialTabState = useMemo(() => loadInitialTabScrollState(), []);
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialTabState.activeTab);
@@ -460,6 +465,13 @@ export default function App() {
     }
   }, [timetable.isLoading, timetable.trains.length, activeTab]);
 
+  useEffect(() => {
+    if (!rosterStore.isLoading && !rosterStore.roster) {
+      scrollPositionsRef.current.roster = 0;
+      persistTabScrollState(activeTab, scrollPositionsRef.current);
+    }
+  }, [rosterStore.isLoading, rosterStore.roster, activeTab]);
+
   const currentDivision = DIVISIONS[activeDivision];
   const currentTabLabel = TAB_LABELS[activeTab];
 
@@ -700,7 +712,7 @@ export default function App() {
 
           <div className="pt-1.5 text-center">
             <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.2 · viasacra89
+              Version 1.0.3 · viasacra89
             </p>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
@@ -834,17 +846,13 @@ export default function App() {
 
           {visitedTabs.roster && (
             <div className={activeTab === 'roster' ? 'block' : 'hidden'}>
-              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                  <Users className="h-6 w-6" />
-                </div>
-                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-                  Work in Progress
-                </h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Roster features are currently under development.
-                </p>
-              </div>
+              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+                <RosterView
+                  roster={rosterStore.roster}
+                  isLoading={rosterStore.isLoading}
+                  onOpenImport={() => navigateToTab('import')}
+                />
+              </Suspense>
             </div>
           )}
 
@@ -887,6 +895,7 @@ export default function App() {
                   sources={store.sources}
                   timetableSources={timetable.sources}
                   bulletins={store.bulletins}
+                  roster={rosterStore.roster}
                   todayIso={store.todayIso}
                   onImportSourceJobs={store.importSourceJobs}
                   onImportTimetable={timetable.importTimetable}
@@ -894,9 +903,12 @@ export default function App() {
                   onRemoveBulletin={store.removeBulletin}
                   onRemoveSourceFile={store.removeSourceFile}
                   onRemoveTimetableFile={timetable.removeTimetableFile}
+                  onSaveRoster={rosterStore.setRoster}
+                  onRemoveRoster={rosterStore.clearRoster}
                   onClearAllUploads={() => {
                     store.clearAllSources();
                     timetable.clearAllTimetable();
+                    rosterStore.clearRoster();
                   }}
                 />
               </Suspense>

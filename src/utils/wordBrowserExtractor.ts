@@ -13,6 +13,7 @@ import {
   parsePlainTextCrewBoard,
   PdfPageInput,
 } from './crewboardParser';
+import { parseRosterWordRows, RosterParseResult } from './rosterParser';
 import { parseEmployeeSchedulePages, PdfPageItems } from './timetableParser';
 
 interface WordRow {
@@ -1217,4 +1218,24 @@ export async function extractEmployeeScheduleFromWordFile(
   }
 
   return dataset;
+}
+
+export async function extractRosterFromWordFile(
+  file: File,
+  onProgress?: (current: number, total: number) => void
+): Promise<RosterParseResult & { totalPages: number }> {
+  const { pages, headerRows, isLegacyBinaryDoc } = await extractWordPages(file, onProgress);
+  const allRows = [...headerRows, ...pages.flatMap((p) => p.rows)];
+  const parsed = parseRosterWordRows(allRows);
+
+  if (parsed.entries.length === 0 && isLegacyBinaryDoc) {
+    throw new Error(
+      'Could not extract Roster entries from this legacy binary .doc file. Please save it in Microsoft Word as .docx or .pdf and upload again.'
+    );
+  }
+
+  return {
+    ...parsed,
+    totalPages: pages.length,
+  };
 }

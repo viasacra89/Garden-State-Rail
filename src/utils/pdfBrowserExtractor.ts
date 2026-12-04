@@ -3,6 +3,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { CrewJob, TimetableDataset } from '../types/schedule';
 import { BulletinParseResult, parseBulletinPages } from './bulletinParser';
 import { parseCrewBoardPages, PdfPageInput } from './crewboardParser';
+import { parseRosterPdfPages, RosterParseResult } from './rosterParser';
 import { parseEmployeeSchedulePages, PdfPageItems } from './timetableParser';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -148,6 +149,50 @@ export async function extractEmployeeScheduleFromPdfFile(
     }
 
     return parseEmployeeSchedulePages(pages, file.name);
+  } finally {
+    doc?.cleanup();
+    await loadingTask.destroy().catch(() => {});
+  }
+}
+
+export async function extractRosterFromPdfFile(
+  file: File,
+  onProgress?: (current: number, total: number) => void
+): Promise<RosterParseResult & { totalPages: number }> {
+  const arrayBuffer = await readFileAsArrayBuffer(file);
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    disableFontFace: true,
+    useSystemFonts: false,
+    useWorkerFetch: false,
+  });
+  let doc: pdfjsLib.PDFDocumentProxy | null = null;
+  try {
+    doc = await loadingTask.promise;
+    const pages: PdfPageInput[] = [];
+
+    for (let p = 1; p <= doc.numPages; p++) {
+      onProgress?.(p, doc.numPages);
+      const page = await doc.getPage(p);
+      const textContent = await page.getTextContent();
+      const items: PdfPageInput['items'] = [];
+      for (const item of textContent.items) {
+        if ('str' in item && 'transform' in item && item.str.trim()) {
+          items.push({
+            x: item.transform[4],
+            y: item.transform[5],
+            str: item.str,
+          });
+        }
+      }
+      pages.push({ pageNumber: p, items });
+    }
+
+    const parsed = parseRosterPdfPages(pages);
+    return {
+      ...parsed,
+      totalPages: doc.numPages,
+    };
   } finally {
     doc?.cleanup();
     await loadingTask.destroy().catch(() => {});
