@@ -1,9 +1,12 @@
 import './utils/pwaPromptCapture';
+import { applyThemeColorPrefs, loadThemeColorPrefs } from './utils/themeColors';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+
+applyThemeColorPrefs(loadThemeColorPrefs());
 
 class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },

@@ -6,10 +6,8 @@ import {
   FolderSync,
   MapPin,
   Menu,
-  Moon,
   Route,
   Star,
-  Sun,
   TrainFront,
   Users,
   X,
@@ -21,6 +19,14 @@ import {
   OvertimeViewState,
 } from './utils/overtimeCalculator';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { ThemeColorButton } from './components/ThemeColorButton';
+import {
+  applyThemeColorPrefs,
+  getSurfaceThemeColor,
+  loadThemeColorPrefs,
+  saveThemeColorPrefs,
+  ThemeColorPrefs,
+} from './utils/themeColors';
 
 const ImportExportView = lazy(() =>
   import('./components/ImportExportView').then((m) => ({ default: m.ImportExportView }))
@@ -213,6 +219,9 @@ export default function App() {
       return false;
     }
   });
+  const [themeColorPrefs, setThemeColorPrefs] = useState<ThemeColorPrefs>(() =>
+    loadThemeColorPrefs()
+  );
 
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
 
@@ -225,6 +234,11 @@ export default function App() {
   }, [activeDivision]);
 
   useEffect(() => {
+    applyThemeColorPrefs(themeColorPrefs);
+    saveThemeColorPrefs(themeColorPrefs);
+  }, [themeColorPrefs]);
+
+  useEffect(() => {
     const root = document.documentElement;
     if (darkMode) {
       root.classList.add('dark');
@@ -233,7 +247,7 @@ export default function App() {
       root.classList.remove('dark');
       root.style.colorScheme = 'light';
     }
-    const themeColor = darkMode ? '#0f172a' : '#ffffff';
+    const themeColor = getSurfaceThemeColor(themeColorPrefs.surface, darkMode);
     document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
       meta.setAttribute('content', themeColor);
     });
@@ -246,7 +260,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [darkMode]);
+  }, [darkMode, themeColorPrefs.surface]);
 
   const handleSelectDivision = (next: DivisionId) => {
     if (next !== activeDivision) {
@@ -712,7 +726,7 @@ export default function App() {
 
           <div className="pt-1.5 text-center">
             <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.3 · viasacra89
+              Version 1.0.4 · viasacra89
             </p>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
@@ -761,14 +775,12 @@ export default function App() {
 
             <div className="flex items-center gap-2 shrink-0">
               <PWAInstallButton />
-              <button
-                type="button"
-                onClick={() => setDarkMode((d) => !d)}
-                aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-                className="flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
-              >
-                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
+              <ThemeColorButton
+                prefs={themeColorPrefs}
+                darkMode={darkMode}
+                onChangePrefs={setThemeColorPrefs}
+                onChangeDarkMode={setDarkMode}
+              />
             </div>
           </div>
         </header>
