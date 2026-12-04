@@ -6,7 +6,28 @@ import { parseCrewBoardPages, PdfPageInput } from './crewboardParser';
 import { parseRosterPdfPages, RosterParseResult } from './rosterParser';
 import { parseEmployeeSchedulePages, PdfPageItems } from './timetableParser';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+function resolvePdfWorkerSrc(): string {
+  if (typeof window !== 'undefined' && window.location?.href) {
+    try {
+      return new URL(pdfWorkerUrl, window.location.href).href;
+    } catch {
+      return pdfWorkerUrl;
+    }
+  }
+  return pdfWorkerUrl;
+}
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = resolvePdfWorkerSrc();
+
+function createOfflinePdfLoadingTask(arrayBuffer: ArrayBuffer) {
+  return pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    disableFontFace: true,
+    useSystemFonts: false,
+    useWorkerFetch: false,
+    enableXfa: false,
+  });
+}
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') {
@@ -30,12 +51,7 @@ export async function extractCrewBoardFromPdfFile(
   totalPages: number;
 }> {
   const arrayBuffer = await readFileAsArrayBuffer(file);
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer),
-    disableFontFace: true,
-    useSystemFonts: false,
-    useWorkerFetch: false,
-  });
+  const loadingTask = createOfflinePdfLoadingTask(arrayBuffer);
   let doc: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     doc = await loadingTask.promise;
@@ -74,12 +90,7 @@ export async function extractBulletinFromPdfFile(
   onProgress?: (current: number, total: number) => void
 ): Promise<BulletinParseResult & { totalPages: number }> {
   const arrayBuffer = await readFileAsArrayBuffer(file);
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer),
-    disableFontFace: true,
-    useSystemFonts: false,
-    useWorkerFetch: false,
-  });
+  const loadingTask = createOfflinePdfLoadingTask(arrayBuffer);
   let doc: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     doc = await loadingTask.promise;
@@ -118,12 +129,7 @@ export async function extractEmployeeScheduleFromPdfFile(
   onProgress?: (current: number, total: number) => void
 ): Promise<TimetableDataset> {
   const arrayBuffer = await readFileAsArrayBuffer(file);
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer),
-    disableFontFace: true,
-    useSystemFonts: false,
-    useWorkerFetch: false,
-  });
+  const loadingTask = createOfflinePdfLoadingTask(arrayBuffer);
   let doc: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     doc = await loadingTask.promise;
@@ -160,12 +166,7 @@ export async function extractRosterFromPdfFile(
   onProgress?: (current: number, total: number) => void
 ): Promise<RosterParseResult & { totalPages: number }> {
   const arrayBuffer = await readFileAsArrayBuffer(file);
-  const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer),
-    disableFontFace: true,
-    useSystemFonts: false,
-    useWorkerFetch: false,
-  });
+  const loadingTask = createOfflinePdfLoadingTask(arrayBuffer);
   let doc: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     doc = await loadingTask.promise;

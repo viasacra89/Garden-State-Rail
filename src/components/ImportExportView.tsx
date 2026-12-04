@@ -106,7 +106,7 @@ interface ImportExportViewProps {
   onClearAllUploads: () => void;
 }
 
-export const ImportExportView: React.FC<ImportExportViewProps> = ({
+export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   sources,
   timetableSources,
   bulletins,
@@ -139,6 +139,22 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const clearEpochRef = useRef(0);
+
+  const resetFileInput = (ref: React.RefObject<HTMLInputElement | null>) => {
+    if (ref.current) {
+      ref.current.value = '';
+    }
+  };
+
+  const resetAllFileInputs = () => {
+    resetFileInput(hobokenPdfInputRef);
+    resetFileInput(newarkPdfInputRef);
+    resetFileInput(hobokenTimetableInputRef);
+    resetFileInput(newarkTimetableInputRef);
+    resetFileInput(bulletinInputRef);
+    resetFileInput(rosterInputRef);
+  };
 
   const totalLoadedCount =
     sources.hoboken.files.length +
@@ -263,6 +279,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     const rawFiles = Array.from(fileList);
     if (rawFiles.length === 0) return;
 
+    const uploadEpoch = clearEpochRef.current;
+    setConfirmDeleteKey(null);
     setErrorMessage(null);
     setStatusMessage(null);
 
@@ -347,12 +365,14 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
           validFiles.length > 1 ? `file ${i + 1} of ${validFiles.length}` : null
         );
         const parsed = await parseSingleBulletinFile(f);
+        if (clearEpochRef.current !== uploadEpoch) return;
         if (!parsed) {
           emptyCount += 1;
           continue;
         }
         parsedItems.push(parsed);
       }
+      if (clearEpochRef.current !== uploadEpoch) return;
 
       // Sort parsed bulletins strictly from lowest to highest (including bulletin numbers
       // discovered inside PDF/Word document headers), with revised after non-revised for the same week.
@@ -559,6 +579,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     const files = Array.from(fileList).slice(0, MAX_CREWBOARD_FILES_PER_DIVISION);
     if (files.length === 0) return;
 
+    const uploadEpoch = clearEpochRef.current;
+    setConfirmDeleteKey(null);
     setErrorMessage(null);
     setStatusMessage(null);
 
@@ -601,6 +623,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                 setPdfProgress({ cur, total });
               }
             );
+        if (clearEpochRef.current !== uploadEpoch) return;
         if (result.jobs.length === 0) {
           emptyCount += 1;
           continue;
@@ -672,6 +695,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     const files = Array.from(fileList).slice(0, MAX_TIMETABLE_FILES_PER_DIVISION);
     if (files.length === 0) return;
 
+    const uploadEpoch = clearEpochRef.current;
+    setConfirmDeleteKey(null);
     setErrorMessage(null);
     setStatusMessage(null);
 
@@ -714,6 +739,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                 setPdfProgress({ cur, total });
               }
             );
+        if (clearEpochRef.current !== uploadEpoch) return;
         if (result.trains.length === 0 && result.yardMoves.length === 0) {
           emptyCount += 1;
           continue;
@@ -789,6 +815,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
     const rawFiles = Array.from(fileList);
     if (rawFiles.length === 0) return;
 
+    const uploadEpoch = clearEpochRef.current;
+    setConfirmDeleteKey(null);
     setErrorMessage(null);
     setStatusMessage(null);
 
@@ -834,6 +862,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
               setPdfProgress({ cur, total });
             }
           );
+
+      if (clearEpochRef.current !== uploadEpoch) return;
 
       if (result.entries.length === 0) {
         setErrorMessage(
@@ -987,8 +1017,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                     {!isConfirming ? (
                       <button
                         type="button"
+                        disabled={parsingSource !== null}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
-                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         Remove
@@ -999,6 +1030,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                           type="button"
                           onClick={() => {
                             onRemoveSourceFile(source, entry.id);
+                            resetFileInput(inputRef);
                             setConfirmDeleteKey(null);
                             setErrorMessage(null);
                             setStatusMessage(
@@ -1130,8 +1162,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                     {!isConfirming ? (
                       <button
                         type="button"
+                        disabled={parsingTimetableSource !== null}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
-                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         Remove
@@ -1142,6 +1175,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                           type="button"
                           onClick={() => {
                             onRemoveTimetableFile(source, entry.id);
+                            resetFileInput(inputRef);
                             setConfirmDeleteKey(null);
                             setErrorMessage(null);
                             setStatusMessage(
@@ -1354,8 +1388,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                       {!isConfirming ? (
                         <button
                           type="button"
+                          disabled={parsingBulletin}
                           onClick={() => setConfirmDeleteKey(deleteKey)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Remove
@@ -1366,6 +1401,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                             type="button"
                             onClick={() => {
                               onRemoveBulletin(b.id);
+                              resetFileInput(bulletinInputRef);
                               setConfirmDeleteKey(null);
                               setErrorMessage(null);
                               if (isHighestActive && nextActiveFallback) {
@@ -1490,8 +1526,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                 {confirmDeleteKey !== 'roster-item' ? (
                   <button
                     type="button"
+                    disabled={parsingRoster}
                     onClick={() => setConfirmDeleteKey('roster-item')}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Remove
@@ -1502,9 +1539,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                       type="button"
                       onClick={() => {
                         onRemoveRoster();
-                        if (rosterInputRef.current) {
-                          rosterInputRef.current.value = '';
-                        }
+                        resetFileInput(rosterInputRef);
                         setConfirmDeleteKey(null);
                         setErrorMessage(null);
                         setStatusMessage('Removed Roster file and cleared all stored Roster data.');
@@ -1567,10 +1602,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    clearEpochRef.current += 1;
                     onClearAllUploads();
-                    if (rosterInputRef.current) {
-                      rosterInputRef.current.value = '';
-                    }
+                    resetAllFileInputs();
                     setConfirmDeleteKey(null);
                     setErrorMessage(null);
                     setStatusMessage(
@@ -1595,4 +1629,4 @@ export const ImportExportView: React.FC<ImportExportViewProps> = ({
       </section>
     </div>
   );
-};
+});

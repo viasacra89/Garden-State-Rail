@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -48,7 +48,7 @@ interface TimetableDirectoryViewProps {
 
 const PAGE_SIZE = 35;
 
-export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = ({
+export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = React.memo(({
   trains,
   jobs,
   lookupTarget,
@@ -162,15 +162,20 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = ({
     return trains.find((t) => t.id === selectedTrainId) || filteredTrains[0] || null;
   }, [selectedTrainId, trains, filteredTrains, unmatchedLookupCode]);
 
+  const prevTrainCountRef = useRef(trains.length);
+
   useEffect(() => {
+    const hadTrains = prevTrainCountRef.current > 0;
+    prevTrainCountRef.current = trains.length;
+
     if (trains.length === 0) {
       if (selectedTrainId !== null) setSelectedTrainId(null);
       if (unmatchedLookupCode !== null) setUnmatchedLookupCode(null);
       if (lookupContext !== null) setLookupContext(null);
-      if (!isLoading) {
-        if (search !== '') setSearch('');
-        if (lineFilter !== 'ALL') setLineFilter('ALL');
-        if (page !== 1) setPage(1);
+      if (hadTrains && !isLoading) {
+        setSearch('');
+        setLineFilter('ALL');
+        setPage(1);
       }
       return;
     }
@@ -196,8 +201,6 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = ({
     unmatchedLookupCode,
     lookupContext,
     isLoading,
-    search,
-    lineFilter,
     page,
     safePage,
   ]);
@@ -505,4 +508,4 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = ({
       </div>
     </div>
   );
-};
+});

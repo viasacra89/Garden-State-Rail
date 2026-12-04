@@ -24,11 +24,16 @@ export const PWAInstallButton: React.FC = () => {
 
   useEffect(() => {
     if (!showGuide) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowGuide(false);
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [showGuide]);
 
   // Automatically suppress once launched in installed standalone mode
@@ -59,7 +64,7 @@ export const PWAInstallButton: React.FC = () => {
               aria-modal="true"
               aria-labelledby="pwa-install-guide-title"
               onClick={(e) => e.stopPropagation()}
-              className="pb-safe w-full max-w-md rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl"
+              className="pb-safe-modal max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-6"
             >
               <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden" />
 
@@ -227,8 +232,8 @@ export const PWAInstallButton: React.FC = () => {
                       3
                     </span>
                     <span className="pt-0.5">
-                      Once installed, uploaded Crew Boards, Bulletins, and Employee Schedules work
-                      offline across launches.
+                      Once installed, uploaded Crew Boards, Bulletins, Employee Schedules, and
+                      Roster work offline across launches.
                     </span>
                   </li>
                 </ol>
@@ -265,17 +270,34 @@ export const PWAInstallButton: React.FC = () => {
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const [dismissed, setDismissed] = useState(false);
 
-  if (isOnline) return null;
+  useEffect(() => {
+    if (isOnline) {
+      setDismissed(false);
+    }
+  }, [isOnline]);
+
+  if (isOnline || dismissed) return null;
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="no-print fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-4 right-4 z-40 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-md dark:border-amber-900/60 dark:bg-amber-950 dark:text-amber-200 sm:right-auto lg:bottom-4"
+      className="no-print fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-4 right-4 z-40 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900 shadow-md dark:border-amber-900/60 dark:bg-amber-950 dark:text-amber-200 sm:right-auto lg:bottom-4"
     >
-      <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-      <span>Offline mode — Saved schedules and station codes remain available.</span>
+      <div className="flex items-center gap-2">
+        <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span>Offline mode — Saved schedules and roster remain available.</span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setDismissed(true)}
+        aria-label="Dismiss offline notice"
+        className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/60"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 };

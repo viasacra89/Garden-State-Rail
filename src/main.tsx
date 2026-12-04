@@ -1,5 +1,6 @@
 import './utils/pwaPromptCapture';
 import { applyThemeColorPrefs, loadThemeColorPrefs } from './utils/themeColors';
+import { awaitStartupPreloadWithBudget } from './utils/startupPreload';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
@@ -7,6 +8,11 @@ import App from './App.tsx';
 import './index.css';
 
 applyThemeColorPrefs(loadThemeColorPrefs());
+const startupPreloadReady = awaitStartupPreloadWithBudget(150);
+
+if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+  navigator.storage.persist().catch(() => {});
+}
 
 class RootErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -45,15 +51,62 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
-registerSW({
-  immediate: true,
-  onRegisterError() {
-    // App continues operating with localStorage / IndexedDB in environments without SW support
-  },
-});
+if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((registrations) => {
+      const devRegs = registrations.filter((reg) => {
+        const scriptUrl =
+          reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+        return scriptUrl.includes('dev-sw.js');
+      });
+      if (devRegs.length === 0) return;
+      return Promise.all(devRegs.map((reg) => reg.unregister())).then(() => {
+        if (typeof caches !== 'undefined') {
+          return caches
+            .keys()
+            .then((keys) => Promise.all(keys.map((key) => caches.delete(key))));
+        }
+      });
+    })
+    .catch(() => {});
+}
 
-createRoot(document.getElementById('root')!).render(
-  <RootErrorBoundary>
-    <App />
-  </RootErrorBoundary>
-);
+if (import.meta.env.PROD) {
+  registerSW({
+    immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration || typeof window === 'undefined') return;
+      let lastCheckedAt = Date.now();
+      const UPDATE_THROTTLE_MS = 30 * 60 * 1000;
+
+      const checkForUpdateIfOnline = (force = false) => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        const now = Date.now();
+        if (!force && now - lastCheckedAt < UPDATE_THROTTLE_MS) return;
+        lastCheckedAt = now;
+        registration.update().catch(() => {
+          // Ignore offline/network errors during background SW update checks
+        });
+      };
+
+      window.addEventListener('online', () => checkForUpdateIfOnline(true));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForUpdateIfOnline(false);
+        }
+      });
+    },
+    onRegisterError() {
+      // App continues operating with localStorage / IndexedDB in environments without SW support
+    },
+  });
+}
+
+void startupPreloadReady.finally(() => {
+  createRoot(document.getElementById('root')!).render(
+    <RootErrorBoundary>
+      <App />
+    </RootErrorBoundary>
+  );
+});

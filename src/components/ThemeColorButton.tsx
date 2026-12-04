@@ -26,13 +26,18 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [open]);
 
   const activeAccentSwatch = getActiveAccentSwatch(prefs);
@@ -61,16 +66,18 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
             onClick={() => setOpen(false)}
             role="dialog"
             aria-modal="true"
             aria-labelledby="theme-colors-modal-title"
           >
             <div
-              className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+              className="pb-safe-modal max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-5"
               onClick={(e) => e.stopPropagation()}
             >
+              <div className="mx-auto mb-3.5 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden" />
+
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Palette className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -101,7 +108,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeDarkMode(false)}
-                      className={`flex h-9 items-center justify-center gap-2 rounded-md border text-xs font-medium transition-colors ${
+                      className={`flex h-11 items-center justify-center gap-2 rounded-md border text-xs font-medium transition-colors sm:h-9 ${
                         !darkMode
                           ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -113,7 +120,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                     <button
                       type="button"
                       onClick={() => onChangeDarkMode(true)}
-                      className={`flex h-9 items-center justify-center gap-2 rounded-md border text-xs font-medium transition-colors ${
+                      className={`flex h-11 items-center justify-center gap-2 rounded-md border text-xs font-medium transition-colors sm:h-9 ${
                         darkMode
                           ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -230,7 +237,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                   type="button"
                   disabled={isDefaultColors}
                   onClick={() => onChangePrefs(DEFAULT_THEME_COLOR_PREFS)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="inline-flex h-11 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-9"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Reset Colors</span>
@@ -238,7 +245,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="h-9 rounded-md bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800"
+                  className="h-11 rounded-md bg-blue-700 px-5 text-xs font-medium text-white transition-colors hover:bg-blue-800 sm:h-9 sm:px-4"
                 >
                   Done
                 </button>

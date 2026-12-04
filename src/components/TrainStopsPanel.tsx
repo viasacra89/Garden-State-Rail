@@ -426,7 +426,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
               value={activeTrain.id}
               onChange={(e) => setSelectedVariantId(e.target.value)}
               aria-label="Select schedule variant"
-              className="h-7 rounded border border-slate-300 bg-white px-2 text-xs text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              className="h-10 rounded border border-slate-300 bg-white px-2 text-base text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:h-7 sm:text-xs"
             >
               {allVariants.map((v, idx) => (
                 <option key={v.id} value={v.id}>

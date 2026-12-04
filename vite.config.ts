@@ -15,6 +15,7 @@ export default defineConfig(({command}) => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        includeManifestIcons: false,
         manifest: {
           id: base,
           name: 'Garden State Rail',
@@ -49,19 +50,108 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,webmanifest}'],
+          globIgnores: ['**/404.html'],
+          ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//],
+          runtimeCaching: [
+            {
+              urlPattern: ({sameOrigin, request}) =>
+                sameOrigin &&
+                ['script', 'worker', 'style', 'image', 'font', 'manifest'].includes(
+                  request.destination
+                ),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gs-rail-static-assets',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'module',
         },
       }),
+      ...(process.env.DISABLE_HMR === 'true'
+        ? [
+            {
+              name: 'pwa-dev-hmr-guard',
+              apply: 'serve' as const,
+              enforce: 'pre' as const,
+              configureServer(server: {
+                middlewares: {
+                  use: (
+                    fn: (
+                      req: {url?: string},
+                      res: {
+                        statusCode: number;
+                        setHeader: (name: string, value: string) => void;
+                        end: (body: string) => void;
+                      },
+                      next: () => void
+                    ) => void
+                  ) => void;
+                };
+              }) {
+                server.middlewares.use((req, res, next) => {
+                  const pathname = (req.url || '').split('?')[0];
+                  if (pathname === '/@vite-plugin-pwa/pwa-entry-point-loaded') {
+                    res.statusCode = 200;
+                    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-store');
+                    res.end('export default function registerDevSW() {}\n');
+                    return;
+                  }
+                  if (pathname === '/dev-sw.js') {
+                    res.statusCode = 200;
+                    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-store');
+                    res.end(
+                      "self.addEventListener('install', () => self.skipWaiting());\n" +
+                        "self.addEventListener('activate', (event) => {\n" +
+                        '  event.waitUntil(\n' +
+                        '    caches.keys()\n' +
+                        '      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))\n' +
+                        '      .then(() => self.registration.unregister())\n' +
+                        '  );\n' +
+                        '});\n'
+                    );
+                    return;
+                  }
+                  next();
+                });
+              },
+              transform(code: string, id: string) {
+                if (
+                  id.includes('vite/dist/client/client.mjs') &&
+                  code.includes('ws.send(JSON.stringify(data))')
+                ) {
+                  return {
+                    code: code.replace(
+                      'ws.send(JSON.stringify(data))',
+                      'if (ws && ws.readyState === 1) ws.send(JSON.stringify(data))'
+                    ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : []),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds, and emits GitHub Pages helpers (.nojekyll & 404.html).

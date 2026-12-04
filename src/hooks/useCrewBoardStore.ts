@@ -26,7 +26,12 @@ import {
   isoDateToUs,
   resolveEffectiveDate,
 } from '../utils/effectiveDate';
-import { idbGet, idbSet } from '../utils/idbStorage';
+import { idbDelete, idbSet } from '../utils/idbStorage';
+import {
+  awaitPreloadedCrewBoard,
+  clearPreloadedCrewBoard,
+  getPreloadedCrewBoard,
+} from '../utils/startupPreload';
 
 export const MAX_CREWBOARD_FILES_PER_DIVISION = 2;
 export const MAX_BULLETINS = 10;
@@ -981,6 +986,7 @@ function isPooledDbEmpty(db: PooledCrewBoardDatabase): boolean {
 }
 
 function persistPooledDbSnapshot(nextDb: PooledCrewBoardDatabase): void {
+  clearPreloadedCrewBoard();
   const stampedDb: PooledCrewBoardDatabase =
     nextDb.schemaVersion === CREWBOARD_SCHEMA_VERSION
       ? nextDb
@@ -990,6 +996,10 @@ function persistPooledDbSnapshot(nextDb: PooledCrewBoardDatabase): void {
     localStorage.setItem(POOLED_DB_PERSISTED_FLAG_KEY, '1');
     localStorage.setItem(POOLED_DB_EMPTY_FLAG_KEY, isEmpty ? '1' : '0');
     if (isEmpty) {
+      localStorage.removeItem(POOLED_DB_STORAGE_KEY);
+      localStorage.removeItem(PINNED_MY_JOB_KEY);
+      localStorage.removeItem(VIEWED_JOB_KEYS.hoboken);
+      localStorage.removeItem(VIEWED_JOB_KEYS.newark);
       localStorage.removeItem(LEGACY_SOURCE_KEYS.hoboken.JOBS);
       localStorage.removeItem(LEGACY_SOURCE_KEYS.hoboken.META);
       localStorage.removeItem(LEGACY_SOURCE_KEYS.newark.JOBS);
@@ -997,6 +1007,10 @@ function persistPooledDbSnapshot(nextDb: PooledCrewBoardDatabase): void {
     }
   } catch {
     // ignore
+  }
+  if (isEmpty) {
+    void idbDelete(POOLED_DB_IDB_KEY);
+    return;
   }
   try {
     localStorage.setItem(POOLED_DB_STORAGE_KEY, JSON.stringify(stampedDb));
@@ -1041,8 +1055,29 @@ function loadInitialPooledDatabase(): {
       }
     }
     // If IndexedDB already holds the user's persisted state (e.g. exceeded localStorage quota),
-    // wait until IndexedDB hydrates asynchronously rather than flashing an empty state.
+    // consume the startup preloader synchronously if it finished within the startup budget.
     if (localStorage.getItem(POOLED_DB_PERSISTED_FLAG_KEY) === '1') {
+      const preloaded = getPreloadedCrewBoard();
+      if (preloaded.resolved) {
+        if (preloaded.data) {
+          const rawPreloaded = preloaded.data as LegacyPooledCrewBoardDatabase;
+          const normalized = normalizePooledDb(rawPreloaded);
+          if (normalized) {
+            return {
+              db: normalized,
+              needsAsyncLoad: false,
+              wasAlreadyStamped: rawPreloaded.schemaVersion === CREWBOARD_SCHEMA_VERSION,
+            };
+          }
+        }
+        try {
+          localStorage.removeItem(POOLED_DB_PERSISTED_FLAG_KEY);
+        } catch {
+          // ignore
+        }
+        persistPooledDbSnapshot(EMPTY_POOLED_DB);
+        return { db: EMPTY_POOLED_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
+      }
       return { db: EMPTY_POOLED_DB, needsAsyncLoad: true, wasAlreadyStamped: false };
     }
   } catch {
@@ -1101,9 +1136,14 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const [isLoading, setIsLoading] = useState<boolean>(() => initialRef.current!.needsAsyncLoad);
   const hasHydratedIdbRef = useRef(!initialRef.current.needsAsyncLoad);
   const skipInitialPersistRef = useRef(initialRef.current.wasAlreadyStamped);
+  const mutationSeqRef = useRef(0);
+  const lastPersistedDbRef = useRef<PooledCrewBoardDatabase | null>(
+    initialRef.current.wasAlreadyStamped ? initialRef.current.db : null
+  );
 
   // Hydrate from IndexedDB on mount (or lazy-load default Crew Board JSON on first visit)
   useEffect(() => {
+    const loadSeq = mutationSeqRef.current;
     const isMarkedEmpty = (() => {
       try {
         return localStorage.getItem(POOLED_DB_EMPTY_FLAG_KEY) === '1';
@@ -1115,7 +1155,9 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     if (isMarkedEmpty) {
       hasHydratedIdbRef.current = true;
       setIsLoading(false);
-      void idbSet(POOLED_DB_IDB_KEY, EMPTY_POOLED_DB);
+      if (mutationSeqRef.current === loadSeq) {
+        void idbDelete(POOLED_DB_IDB_KEY);
+      }
       return;
     }
 
@@ -1125,8 +1167,8 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
 
     (async () => {
       try {
-        const stored = await idbGet<LegacyPooledCrewBoardDatabase>(POOLED_DB_IDB_KEY);
-        if (cancelled) return;
+        const stored = (await awaitPreloadedCrewBoard()) as LegacyPooledCrewBoardDatabase | null;
+        if (cancelled || mutationSeqRef.current !== loadSeq) return;
         if (hasHydratedIdbRef.current) {
           setIsLoading(false);
           return;
@@ -1136,6 +1178,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
           hasHydratedIdbRef.current = true;
           if (stored?.schemaVersion === CREWBOARD_SCHEMA_VERSION) {
             skipInitialPersistRef.current = true;
+            lastPersistedDbRef.current = normalizedStored;
           }
           setPooledDb(normalizedStored);
           setIsLoading(false);
@@ -1152,12 +1195,13 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         }
 
         const defaultDb = await loadDefaultCrewBoardDatabase();
-        if (cancelled || hasHydratedIdbRef.current) {
+        if (cancelled || hasHydratedIdbRef.current || mutationSeqRef.current !== loadSeq) {
           setIsLoading(false);
           return;
         }
         hasHydratedIdbRef.current = true;
         skipInitialPersistRef.current = true;
+        lastPersistedDbRef.current = defaultDb;
         setPooledDb(defaultDb);
         persistPooledDbSnapshot(defaultDb);
         setIsLoading(false);
@@ -1208,14 +1252,21 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     if (!hasHydratedIdbRef.current) return;
     if (skipInitialPersistRef.current) {
       skipInitialPersistRef.current = false;
+      lastPersistedDbRef.current = pooledDb;
       return;
     }
+    if (lastPersistedDbRef.current === pooledDb) return;
+    lastPersistedDbRef.current = pooledDb;
     persistPooledDbSnapshot(pooledDb);
   }, [pooledDb]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(PINNED_MY_JOB_KEY, JSON.stringify(pinnedMyJobId));
+      if (pinnedMyJobId) {
+        localStorage.setItem(PINNED_MY_JOB_KEY, JSON.stringify(pinnedMyJobId));
+      } else {
+        localStorage.removeItem(PINNED_MY_JOB_KEY);
+      }
     } catch {
       // Ignore
     }
@@ -1223,8 +1274,16 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(VIEWED_JOB_KEYS.hoboken, JSON.stringify(selectedJobByDivision.hoboken));
-      localStorage.setItem(VIEWED_JOB_KEYS.newark, JSON.stringify(selectedJobByDivision.newark));
+      if (selectedJobByDivision.hoboken) {
+        localStorage.setItem(VIEWED_JOB_KEYS.hoboken, JSON.stringify(selectedJobByDivision.hoboken));
+      } else {
+        localStorage.removeItem(VIEWED_JOB_KEYS.hoboken);
+      }
+      if (selectedJobByDivision.newark) {
+        localStorage.setItem(VIEWED_JOB_KEYS.newark, JSON.stringify(selectedJobByDivision.newark));
+      } else {
+        localStorage.removeItem(VIEWED_JOB_KEYS.newark);
+      }
     } catch {
       // Ignore
     }
@@ -1238,14 +1297,11 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     if (!hasHydratedIdbRef.current || pooledDb.bulletins.length === 0) return;
     const pruned = pruneExpiredBulletins(pooledDb.bulletins, pooledDb.files, todayIso);
     if (pruned.length !== pooledDb.bulletins.length) {
-      setPooledDb((prev) => {
-        const nextDb: PooledCrewBoardDatabase = {
-          ...prev,
-          bulletins: pruneExpiredBulletins(prev.bulletins, prev.files, todayIso),
-        };
-        persistPooledDbSnapshot(nextDb);
-        return nextDb;
-      });
+      mutationSeqRef.current += 1;
+      setPooledDb((prev) => ({
+        ...prev,
+        bulletins: pruneExpiredBulletins(prev.bulletins, prev.files, todayIso),
+      }));
     }
   }, [pooledDb.bulletins, pooledDb.files, todayIso]);
 
@@ -1412,24 +1468,21 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         source
       );
 
+      mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
-      setPooledDb((prev) => {
-        const nextDb: PooledCrewBoardDatabase = {
-          ...prev,
-          schemaVersion: CREWBOARD_SCHEMA_VERSION,
-          files: {
-            ...prev.files,
-            [source]: upsertDivisionFile(
-              prev.files[source],
-              entry,
-              MAX_CREWBOARD_FILES_PER_DIVISION,
-              options?.replaceFileId
-            ),
-          },
-        };
-        persistPooledDbSnapshot(nextDb);
-        return nextDb;
-      });
+      setPooledDb((prev) => ({
+        ...prev,
+        schemaVersion: CREWBOARD_SCHEMA_VERSION,
+        files: {
+          ...prev.files,
+          [source]: upsertDivisionFile(
+            prev.files[source],
+            entry,
+            MAX_CREWBOARD_FILES_PER_DIVISION,
+            options?.replaceFileId
+          ),
+        },
+      }));
 
       if (tagged.length > 0) {
         setSelectedJobByDivision((prev) => ({
@@ -1442,20 +1495,16 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   );
 
   const removeSourceFile = useCallback((source: DivisionId, fileId: string) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
-    setPooledDb((prev) => {
-      const remaining = prev.files[source].filter((f) => f.id !== fileId);
-      const nextDb: PooledCrewBoardDatabase = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        files: {
-          ...prev.files,
-          [source]: remaining,
-        },
-      };
-      persistPooledDbSnapshot(nextDb);
-      return nextDb;
-    });
+    setPooledDb((prev) => ({
+      ...prev,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      files: {
+        ...prev.files,
+        [source]: prev.files[source].filter((f) => f.id !== fileId),
+      },
+    }));
   }, []);
 
   const isBulletinOutOfEffect = useCallback(
@@ -1486,19 +1535,18 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         return checkResult.outcome;
       }
 
+      mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
       setPooledDb((prev) => {
         const applied = applyBulletinMerge(prev.bulletins, prev.files, entry, todayIso, options);
         if (applied.outcome !== 'merged') {
           return prev;
         }
-        const nextDb: PooledCrewBoardDatabase = {
+        return {
           ...prev,
           schemaVersion: CREWBOARD_SCHEMA_VERSION,
           bulletins: applied.bulletins,
         };
-        persistPooledDbSnapshot(nextDb);
-        return nextDb;
       });
 
       return 'merged';
@@ -1507,32 +1555,26 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   );
 
   const removeBulletin = useCallback((bulletinId: string) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
-    setPooledDb((prev) => {
-      const nextDb: PooledCrewBoardDatabase = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        bulletins: prev.bulletins.filter((b) => b.id !== bulletinId),
-      };
-      persistPooledDbSnapshot(nextDb);
-      return nextDb;
-    });
+    setPooledDb((prev) => ({
+      ...prev,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      bulletins: prev.bulletins.filter((b) => b.id !== bulletinId),
+    }));
   }, []);
 
   const clearSource = useCallback((source: DivisionId) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
-    setPooledDb((prev) => {
-      const nextDb: PooledCrewBoardDatabase = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        files: {
-          ...prev.files,
-          [source]: [],
-        },
-      };
-      persistPooledDbSnapshot(nextDb);
-      return nextDb;
-    });
+    setPooledDb((prev) => ({
+      ...prev,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      files: {
+        ...prev.files,
+        [source]: [],
+      },
+    }));
     setSelectedJobByDivision((prev) => ({
       ...prev,
       [source]: '',
@@ -1546,7 +1588,9 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   }, []);
 
   const clearAllSources = useCallback(() => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    lastPersistedDbRef.current = EMPTY_POOLED_DB;
     persistPooledDbSnapshot(EMPTY_POOLED_DB);
     setPooledDb(EMPTY_POOLED_DB);
     setSelectedJobByDivision({ hoboken: '', newark: '' });
@@ -1554,22 +1598,21 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   }, []);
 
   const resetSource = useCallback((source: DivisionId) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    const reqSeq = mutationSeqRef.current;
     setIsLoading(true);
     void loadDefaultCrewBoardDatabase()
       .then((defaultDb) => {
+        if (mutationSeqRef.current !== reqSeq) return;
         const baseFiles = defaultDb.files[source];
-        setPooledDb((prev) => {
-          const nextDb: PooledCrewBoardDatabase = {
-            ...prev,
-            files: {
-              ...prev.files,
-              [source]: baseFiles,
-            },
-          };
-          persistPooledDbSnapshot(nextDb);
-          return nextDb;
-        });
+        setPooledDb((prev) => ({
+          ...prev,
+          files: {
+            ...prev.files,
+            [source]: baseFiles,
+          },
+        }));
         setSelectedJobByDivision((prev) => ({
           ...prev,
           [source]: baseFiles[0]?.jobs[0]?.id || '',
@@ -1587,10 +1630,14 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   }, []);
 
   const resetAllSources = useCallback(() => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    const reqSeq = mutationSeqRef.current;
     setIsLoading(true);
     void loadDefaultCrewBoardDatabase()
       .then((defaultDb) => {
+        if (mutationSeqRef.current !== reqSeq) return;
+        lastPersistedDbRef.current = defaultDb;
         persistPooledDbSnapshot(defaultDb);
         setPooledDb(defaultDb);
         setPinnedMyJobId(null);

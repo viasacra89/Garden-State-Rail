@@ -5,7 +5,16 @@ const ROSTER_STORE_NAME = 'roster_store';
 const ROSTER_DB_VERSION = 1;
 const ROSTER_RECORD_KEY = 'active_roster_v1';
 const ROSTER_LS_FALLBACK_KEY = 'gs_rail_roster_doc_v1';
+const ROSTER_EMPTY_FLAG_KEY = 'gs_rail_roster_empty_v1';
 const IDB_OP_TIMEOUT_MS = 2500;
+
+export function isRosterMarkedEmpty(): boolean {
+  try {
+    return localStorage.getItem(ROSTER_EMPTY_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 // Serialize reads/writes/deletes so an earlier save can never complete after a delete.
 let storageQueue: Promise<unknown> = Promise.resolve();
@@ -121,7 +130,7 @@ function sanitizeRosterDocument(value: unknown): RosterDocument | null {
   };
 }
 
-function purgeRosterLocalStorage(): void {
+function purgeRosterLocalStorage(markEmpty = false): void {
   try {
     localStorage.removeItem(ROSTER_LS_FALLBACK_KEY);
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -129,6 +138,9 @@ function purgeRosterLocalStorage(): void {
       if (key && key.startsWith('gs_rail_roster_')) {
         localStorage.removeItem(key);
       }
+    }
+    if (markEmpty) {
+      localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '1');
     }
   } catch {
     // ignore storage access errors
@@ -203,8 +215,23 @@ export async function loadStoredRoster(): Promise<RosterDocument | null> {
 
     try {
       const raw = localStorage.getItem(ROSTER_LS_FALLBACK_KEY);
-      if (!raw) return null;
-      return sanitizeRosterDocument(JSON.parse(raw));
+      if (!raw) {
+        try {
+          localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '1');
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+      const parsed = sanitizeRosterDocument(JSON.parse(raw));
+      if (!parsed) {
+        try {
+          localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '1');
+        } catch {
+          // ignore
+        }
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -212,6 +239,11 @@ export async function loadStoredRoster(): Promise<RosterDocument | null> {
 }
 
 export async function saveStoredRoster(doc: RosterDocument): Promise<boolean> {
+  try {
+    localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '0');
+  } catch {
+    // ignore
+  }
   return enqueueStorageOp(async () => {
     let savedToIdb = await writeRosterToIdb(doc);
 
@@ -222,12 +254,18 @@ export async function saveStoredRoster(doc: RosterDocument): Promise<boolean> {
     }
 
     if (savedToIdb) {
-      purgeRosterLocalStorage();
+      purgeRosterLocalStorage(false);
+      try {
+        localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '0');
+      } catch {
+        // ignore
+      }
       return true;
     }
 
     try {
       localStorage.setItem(ROSTER_LS_FALLBACK_KEY, JSON.stringify(doc));
+      localStorage.setItem(ROSTER_EMPTY_FLAG_KEY, '0');
       return true;
     } catch {
       return false;
@@ -236,9 +274,11 @@ export async function saveStoredRoster(doc: RosterDocument): Promise<boolean> {
 }
 
 export async function deleteStoredRoster(): Promise<void> {
+  // Set empty flag immediately so a rapid reload knows synchronously that Roster is empty
+  purgeRosterLocalStorage(true);
   return enqueueStorageOp(async () => {
-    // 1. Clear localStorage immediately
-    purgeRosterLocalStorage();
+    // 1. Ensure localStorage stays clean with empty flag set
+    purgeRosterLocalStorage(true);
 
     // 2. Clear all records inside the dedicated Roster IndexedDB store and close connection
     const db = await openRosterDb();

@@ -26,7 +26,7 @@ interface JobDetailDrawerProps {
   onSelectJobDetail: (job: CrewJob) => void;
 }
 
-export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = ({
+export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
   job,
   allJobs,
   isMyJob,
@@ -53,6 +53,21 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = ({
     setHolidayScheduleOpen(false);
   }, [job?.id]);
 
+  // Prevent background scrolling on iOS/Android while drawer is open and close on Escape
+  useEffect(() => {
+    if (!job) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [job, onClose]);
+
   const inspectedLookup = useMemo(() => {
     if (!inspectedTrain) return null;
     return resolveAssignmentCode(inspectedTrain.rawCode, {
@@ -66,7 +81,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40">
       <div className="fixed inset-0" onClick={onClose} />
-      <aside className="pt-safe pb-safe relative z-10 flex h-screen h-dvh w-full max-w-2xl flex-col border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <aside className="pt-safe pb-safe pr-safe relative z-10 flex h-screen h-dvh w-full max-w-2xl flex-col overscroll-contain border-l border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Drawer Header */}
         <div className="flex items-start justify-between border-b border-slate-200 px-6 py-5 dark:border-slate-800">
           <div>
@@ -415,4 +430,4 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = ({
       </aside>
     </div>
   );
-};
+});

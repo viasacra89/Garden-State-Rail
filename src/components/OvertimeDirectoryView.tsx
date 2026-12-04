@@ -48,7 +48,7 @@ interface OvertimeDirectoryViewProps {
   isLoading?: boolean;
 }
 
-export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = ({
+export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React.memo(({
   allJobs,
   todayIso,
   pinnedMyJobId,
@@ -466,4 +466,4 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = ({
       </div>
     </div>
   );
-};
+});

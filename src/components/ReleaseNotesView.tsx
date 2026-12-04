@@ -1,0 +1,157 @@
+import React, { useState } from 'react';
+
+interface ReleaseEntry {
+  version: string;
+  changes: string[];
+}
+
+const RECENT_RELEASE_COUNT = 3;
+
+const RELEASE_HISTORY: ReleaseEntry[] = [
+  {
+    version: '1.0.5',
+    changes: [
+      'Added parallel startup preloading and tab pre-warming for faster initial load and instant tab switching.',
+      'Enhanced full offline PWA support with precached PDF/Word/Roster parsers, cache-first asset routing, and a dismissible offline notice.',
+      'Hardened file removal and Delete All Uploaded Files so deleted schedules, bulletins, and rosters stay cleared across reloads.',
+      'Improved iOS and Android compatibility with safe-area padding, touch-friendly controls, and mobile bottom navigation.',
+      'Updated Release Notes to display the latest 3 versions with earlier releases accessible from a Previous Versions pulldown menu.',
+      'Removed the passcode lock screen.',
+    ],
+  },
+  {
+    version: '1.0.4',
+    changes: [
+      'Added Appearance & Colors customizer with accent presets, custom color picker, and background tones (Slate, Neutral, Warm Stone, Midnight, and OLED Black).',
+      'Moved Light/Dark mode switching into the color palette menu and removed the standalone header toggle.',
+      'Added Release Notes tab.',
+    ],
+  },
+  {
+    version: '1.0.3',
+    changes: [
+      'Added single-file Roster upload in Local Files (requires "roster" in the file name, 20 MB limit) stored separately from Crew Boards, Employee Schedules, and Bulletins.',
+      'Added searchable Roster tab displaying Rank, Name, and Employee Number with sorting pulldown menu and pagination.',
+      'Hardened Roster deletion so removing a file clears all stored Roster data while keeping Roster ready for future uploads.',
+    ],
+  },
+  {
+    version: '1.0.2',
+    changes: [
+      'Updated Instructions wording and added link to railcrewcompanion.com.',
+    ],
+  },
+  {
+    version: '1.0.1',
+    changes: [
+      'Fixed Install App behavior on Android.',
+      'Fixed GitHub Pages loading with relative asset paths.',
+      'Removed Door Codes tab and refined Instructions text.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    changes: [
+      'Initial release of Garden State Rail offline PWA.',
+      'Added Jobs, Trains, Overtime, Instructions, and Local Files management for Crew Boards, Employee Schedules, and Bulletins.',
+    ],
+  },
+];
+
+interface ReleaseNotesViewProps {
+  embedded?: boolean;
+}
+
+export const ReleaseNotesView: React.FC<ReleaseNotesViewProps> = React.memo(({ embedded = false }) => {
+  const recentReleases = RELEASE_HISTORY.slice(0, RECENT_RELEASE_COUNT);
+  const olderReleases = RELEASE_HISTORY.slice(RECENT_RELEASE_COUNT);
+  const [selectedOlderVersion, setSelectedOlderVersion] = useState<string>('');
+
+  const selectedOlderRelease =
+    olderReleases.find((entry) => entry.version === selectedOlderVersion) || null;
+
+  const content = (
+    <div className="mx-auto max-w-2xl space-y-6 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+      {/* Work in Progress */}
+        <section className="rounded-md border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Work in Progress
+          </h2>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
+            <li>some station codes are still messed up</li>
+            <li>adding an easy deadhead and mileage menu</li>
+          </ul>
+        </section>
+
+        {/* Latest 3 Versions */}
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
+          {recentReleases.map((release) => (
+            <section
+              key={release.version}
+              className="py-5 first:pt-1 last:pb-0"
+            >
+              <h3 className="font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                Version {release.version}
+              </h3>
+              <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-slate-700 dark:text-slate-300">
+                {release.changes.map((change, idx) => (
+                  <li key={idx}>{change}</li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+
+        {/* Earlier Versions Pulldown */}
+        {olderReleases.length > 0 && (
+          <section className="border-t border-slate-200 pt-5 dark:border-slate-800">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <label
+                htmlFor="previous-release-select"
+                className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400"
+              >
+                Previous Versions
+              </label>
+              <select
+                id="previous-release-select"
+                value={selectedOlderVersion}
+                onChange={(e) => setSelectedOlderVersion(e.target.value)}
+                aria-label="View previous version release notes"
+                className="h-11 rounded-md border border-slate-300 bg-white px-2.5 text-base font-medium text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:h-9 sm:w-56 sm:text-xs"
+              >
+                <option value="">Select an earlier version...</option>
+                {olderReleases.map((release) => (
+                  <option key={release.version} value={release.version}>
+                    Version {release.version}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedOlderRelease && (
+              <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+                <h3 className="font-mono text-sm font-semibold text-slate-900 dark:text-white">
+                  Version {selectedOlderRelease.version}
+                </h3>
+                <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-slate-700 dark:text-slate-300">
+                  {selectedOlderRelease.changes.map((change, idx) => (
+                    <li key={idx}>{change}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+        </section>
+      )}
+    </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
+      {content}
+    </div>
+  );
+});

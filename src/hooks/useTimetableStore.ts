@@ -24,7 +24,12 @@ import {
   isoDateToUs,
   resolveEffectiveDate,
 } from '../utils/effectiveDate';
-import { idbGet, idbSet } from '../utils/idbStorage';
+import { idbDelete, idbSet } from '../utils/idbStorage';
+import {
+  awaitPreloadedTimetable,
+  clearPreloadedTimetable,
+  getPreloadedTimetable,
+} from '../utils/startupPreload';
 import { normalizeEquipmentMoveEndpoints } from '../utils/timetableParser';
 import {
   extractTrainStationAffixes,
@@ -332,33 +337,55 @@ function normalizeTimetableDb(
 function loadInitialTimetableState(): {
   db: PersistedTimetableDatabase;
   needsAsyncLoad: boolean;
+  wasAlreadyStamped: boolean;
 } {
   try {
     if (localStorage.getItem(TIMETABLE_CLEAN_RESET_KEY) !== '1') {
       localStorage.setItem(TIMETABLE_CLEAN_RESET_KEY, '1');
       persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
-      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false };
+      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
     }
     if (localStorage.getItem(EMPTY_FLAG_KEY) === '1') {
-      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false };
+      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
     }
     // If IndexedDB already holds the authoritative persisted timetable state,
-    // wait for IndexedDB to hydrate asynchronously rather than flashing an empty state.
+    // consume the startup preloader synchronously if it finished within the startup budget.
     if (localStorage.getItem(TIMETABLE_PERSISTED_FLAG_KEY) === '1') {
-      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: true };
+      const preloaded = getPreloadedTimetable();
+      if (preloaded.resolved) {
+        if (preloaded.data) {
+          const rawPreloaded = preloaded.data as LegacyPersistedTimetableState;
+          const normalized = normalizeTimetableDb(rawPreloaded);
+          if (normalized) {
+            return {
+              db: normalized,
+              needsAsyncLoad: false,
+              wasAlreadyStamped: rawPreloaded.schemaVersion === TIMETABLE_SCHEMA_VERSION,
+            };
+          }
+        }
+        try {
+          localStorage.removeItem(TIMETABLE_PERSISTED_FLAG_KEY);
+        } catch {
+          // ignore
+        }
+        persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
+        return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
+      }
+      return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: true, wasAlreadyStamped: false };
     }
     const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (legacyRaw) {
       const parsed = JSON.parse(legacyRaw) as LegacyPersistedTimetableState;
       const normalized = normalizeTimetableDb(parsed);
       if (normalized) {
-        return { db: normalized, needsAsyncLoad: true };
+        return { db: normalized, needsAsyncLoad: true, wasAlreadyStamped: false };
       }
     }
   } catch {
     // ignore corrupted localStorage
   }
-  return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false };
+  return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
 }
 
 const STATION_AFFIX_NAMES: Record<string, string> = {
@@ -608,6 +635,7 @@ function fileToDivisionMeta(file: TimetableFileEntry | null): DivisionTimetableM
 }
 
 function persistTimetableSnapshot(nextDb: PersistedTimetableDatabase): void {
+  clearPreloadedTimetable();
   const stampedDb: PersistedTimetableDatabase =
     nextDb.schemaVersion === TIMETABLE_SCHEMA_VERSION
       ? nextDb
@@ -620,22 +648,35 @@ function persistTimetableSnapshot(nextDb: PersistedTimetableDatabase): void {
   } catch {
     // ignore
   }
+  if (isEmpty) {
+    void idbDelete(IDB_STORAGE_KEY);
+    return;
+  }
   void idbSet(IDB_STORAGE_KEY, stampedDb);
 }
 
 export function useTimetableStore() {
-  const initialRef = useRef<{ db: PersistedTimetableDatabase; needsAsyncLoad: boolean } | null>(null);
+  const initialRef = useRef<{
+    db: PersistedTimetableDatabase;
+    needsAsyncLoad: boolean;
+    wasAlreadyStamped: boolean;
+  } | null>(null);
   if (!initialRef.current) {
     initialRef.current = loadInitialTimetableState();
   }
   const [db, setDb] = useState<PersistedTimetableDatabase>(() => initialRef.current!.db);
   const [isLoading, setIsLoading] = useState<boolean>(() => initialRef.current!.needsAsyncLoad);
   const hasHydratedIdbRef = useRef(!initialRef.current.needsAsyncLoad);
-  const skipInitialPersistRef = useRef(!initialRef.current.needsAsyncLoad);
+  const skipInitialPersistRef = useRef(initialRef.current.wasAlreadyStamped);
+  const mutationSeqRef = useRef(0);
+  const lastPersistedDbRef = useRef<PersistedTimetableDatabase | null>(
+    initialRef.current.wasAlreadyStamped ? initialRef.current.db : null
+  );
 
   // Hydrate full multi-file timetable database from IndexedDB (or lazy default chunk on first visit)
   useEffect(() => {
     let cancelled = false;
+    const loadSeq = mutationSeqRef.current;
     const isMarkedEmpty = (() => {
       try {
         return localStorage.getItem(EMPTY_FLAG_KEY) === '1';
@@ -647,14 +688,18 @@ export function useTimetableStore() {
     if (isMarkedEmpty) {
       hasHydratedIdbRef.current = true;
       setIsLoading(false);
-      void idbSet(IDB_STORAGE_KEY, EMPTY_TIMETABLE_DB);
+      if (mutationSeqRef.current === loadSeq) {
+        void idbDelete(IDB_STORAGE_KEY);
+      }
       return;
     }
 
+    if (!initialRef.current!.needsAsyncLoad) return;
+
     (async () => {
       try {
-        const stored = await idbGet<LegacyPersistedTimetableState>(IDB_STORAGE_KEY);
-        if (cancelled) return;
+        const stored = (await awaitPreloadedTimetable()) as LegacyPersistedTimetableState | null;
+        if (cancelled || mutationSeqRef.current !== loadSeq) return;
         if (hasHydratedIdbRef.current) {
           setIsLoading(false);
           return;
@@ -664,6 +709,7 @@ export function useTimetableStore() {
           hasHydratedIdbRef.current = true;
           if (stored?.schemaVersion === TIMETABLE_SCHEMA_VERSION) {
             skipInitialPersistRef.current = true;
+            lastPersistedDbRef.current = normalizedStored;
           }
           setDb(normalizedStored);
           setIsLoading(false);
@@ -683,12 +729,13 @@ export function useTimetableStore() {
           initialRef.current!.db.files.newark.length > 0;
         if (!hasLegacySync) {
           const defaultDb = await loadDefaultTimetableDatabase();
-          if (cancelled || hasHydratedIdbRef.current) {
+          if (cancelled || hasHydratedIdbRef.current || mutationSeqRef.current !== loadSeq) {
             setIsLoading(false);
             return;
           }
           hasHydratedIdbRef.current = true;
           skipInitialPersistRef.current = true;
+          lastPersistedDbRef.current = defaultDb;
           setDb(defaultDb);
           persistTimetableSnapshot(defaultDb);
         } else {
@@ -724,8 +771,11 @@ export function useTimetableStore() {
     if (!hasHydratedIdbRef.current) return;
     if (skipInitialPersistRef.current) {
       skipInitialPersistRef.current = false;
+      lastPersistedDbRef.current = db;
       return;
     }
+    if (lastPersistedDbRef.current === db) return;
+    lastPersistedDbRef.current = db;
     persistTimetableSnapshot(db);
   }, [db]);
 
@@ -734,11 +784,12 @@ export function useTimetableStore() {
     [db.files, todayIso]
   );
 
-  // Cache lookup indexes by active (hobokenFileId, newarkFileId) pair so date-specific lookups are instant
-  const indexCacheRef = useRef<Map<string, TimetableLookupIndexes>>(new Map());
-  useEffect(() => {
-    indexCacheRef.current.clear();
-  }, [db.files]);
+  // Cache lookup indexes by active (hobokenFileId, newarkFileId) pair; recreated synchronously
+  // whenever db.files changes so deleted or replaced schedules never return stale trains.
+  const indexCache = useMemo(
+    () => new Map<string, TimetableLookupIndexes>(),
+    [db.files]
+  );
 
   const getIndexesForDate = useCallback(
     (targetDate?: string): TimetableLookupIndexes => {
@@ -746,7 +797,7 @@ export function useTimetableStore() {
       const hobFile = pickActiveFileForDate(db.files.hoboken, iso);
       const nwkFile = pickActiveFileForDate(db.files.newark, iso);
       const cacheKey = `${hobFile?.id || 'none'}__${nwkFile?.id || 'none'}`;
-      const cached = indexCacheRef.current.get(cacheKey);
+      const cached = indexCache.get(cacheKey);
       if (cached) return cached;
 
       const trains = [
@@ -758,10 +809,10 @@ export function useTimetableStore() {
         ...(nwkFile ? nwkFile.yardMoves : []),
       ];
       const built = buildLookupIndexes(cacheKey, trains, yardMoves);
-      indexCacheRef.current.set(cacheKey, built);
+      indexCache.set(cacheKey, built);
       return built;
     },
-    [db.files, todayIso]
+    [db.files, todayIso, indexCache]
   );
 
   const modifiedTrainCount = useMemo(
@@ -1216,6 +1267,7 @@ export function useTimetableStore() {
   const upsertTrain = useCallback(
     (train: TrainSchedule) => {
       const div = getTrainDivision(train);
+      mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
       setDb((prev) => {
         const activeFile = pickActiveFileForDate(prev.files[div], todayIso);
@@ -1225,7 +1277,6 @@ export function useTimetableStore() {
           isModified: true,
           updatedAt: new Date().toISOString(),
         };
-        let nextDb: PersistedTimetableDatabase;
         if (!activeFile) {
           const created: TimetableFileEntry = normalizeTimetableFileEntry(
             {
@@ -1241,77 +1292,70 @@ export function useTimetableStore() {
             },
             div
           );
-          nextDb = {
+          return {
             ...prev,
             files: { ...prev.files, [div]: [created] },
           };
-        } else {
-          const nextFiles = prev.files[div].map((f) => {
-            if (f.id !== activeFile.id) return f;
-            const idx = f.trains.findIndex((t) => t.id === stamped.id);
-            const nextTrains =
-              idx >= 0
-                ? f.trains.map((t, i) => (i === idx ? stamped : t))
-                : [stamped, ...f.trains];
-            return { ...f, trains: nextTrains };
-          });
-          nextDb = {
-            ...prev,
-            files: { ...prev.files, [div]: nextFiles },
-          };
         }
-        persistTimetableSnapshot(nextDb);
-        return nextDb;
+        const nextFiles = prev.files[div].map((f) => {
+          if (f.id !== activeFile.id) return f;
+          const idx = f.trains.findIndex((t) => t.id === stamped.id);
+          const nextTrains =
+            idx >= 0
+              ? f.trains.map((t, i) => (i === idx ? stamped : t))
+              : [stamped, ...f.trains];
+          return { ...f, trains: nextTrains };
+        });
+        return {
+          ...prev,
+          files: { ...prev.files, [div]: nextFiles },
+        };
       });
     },
     [todayIso]
   );
 
   const deleteTrain = useCallback((trainId: string) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
-    setDb((prev) => {
-      const nextDb: PersistedTimetableDatabase = {
-        ...prev,
-        files: {
-          hoboken: prev.files.hoboken.map((f) => ({
-            ...f,
-            trains: f.trains.filter((t) => t.id !== trainId),
-          })),
-          newark: prev.files.newark.map((f) => ({
-            ...f,
-            trains: f.trains.filter((t) => t.id !== trainId),
-          })),
-        },
-      };
-      persistTimetableSnapshot(nextDb);
-      return nextDb;
-    });
+    setDb((prev) => ({
+      ...prev,
+      files: {
+        hoboken: prev.files.hoboken.map((f) => ({
+          ...f,
+          trains: f.trains.filter((t) => t.id !== trainId),
+        })),
+        newark: prev.files.newark.map((f) => ({
+          ...f,
+          trains: f.trains.filter((t) => t.id !== trainId),
+        })),
+      },
+    }));
   }, []);
 
   const resetTrainToBase = useCallback((trainId: string) => {
+    mutationSeqRef.current += 1;
+    const reqSeq = mutationSeqRef.current;
     void loadDefaultTimetableDatabase().then((defaultDb) => {
+      if (mutationSeqRef.current !== reqSeq) return;
       const base =
         defaultDb.files.hoboken.flatMap((f) => f.trains).find((t) => t.id === trainId) ||
         defaultDb.files.newark.flatMap((f) => f.trains).find((t) => t.id === trainId);
       if (!base) return;
       hasHydratedIdbRef.current = true;
-      setDb((prev) => {
-        const nextDb: PersistedTimetableDatabase = {
-          ...prev,
-          files: {
-            hoboken: prev.files.hoboken.map((f) => ({
-              ...f,
-              trains: f.trains.map((t) => (t.id === trainId ? tagTrainSource(base, 'hoboken') : t)),
-            })),
-            newark: prev.files.newark.map((f) => ({
-              ...f,
-              trains: f.trains.map((t) => (t.id === trainId ? tagTrainSource(base, 'newark') : t)),
-            })),
-          },
-        };
-        persistTimetableSnapshot(nextDb);
-        return nextDb;
-      });
+      setDb((prev) => ({
+        ...prev,
+        files: {
+          hoboken: prev.files.hoboken.map((f) => ({
+            ...f,
+            trains: f.trains.map((t) => (t.id === trainId ? tagTrainSource(base, 'hoboken') : t)),
+          })),
+          newark: prev.files.newark.map((f) => ({
+            ...f,
+            trains: f.trains.map((t) => (t.id === trainId ? tagTrainSource(base, 'newark') : t)),
+          })),
+        },
+      }));
     });
   }, []);
 
@@ -1386,34 +1430,32 @@ export function useTimetableStore() {
         targetDivision
       );
 
+      mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
-      setDb((prev) => {
-        const nextDb: PersistedTimetableDatabase = {
-          ...prev,
-          schemaVersion: TIMETABLE_SCHEMA_VERSION,
-          meta: {
-            ...prev.meta,
-            effectiveDate: effectiveDate || prev.meta.effectiveDate,
-            sourceFile: sourceFile || prev.meta.sourceFile,
-            totalPages: entry.totalPages || prev.meta.totalPages,
-          },
-          files: {
-            ...prev.files,
-            [targetDivision]: upsertDivisionTimetableFile(
-              prev.files[targetDivision],
-              entry,
-              options?.replaceFileId
-            ),
-          },
-        };
-        persistTimetableSnapshot(nextDb);
-        return nextDb;
-      });
+      setDb((prev) => ({
+        ...prev,
+        schemaVersion: TIMETABLE_SCHEMA_VERSION,
+        meta: {
+          ...prev.meta,
+          effectiveDate: effectiveDate || prev.meta.effectiveDate,
+          sourceFile: sourceFile || prev.meta.sourceFile,
+          totalPages: entry.totalPages || prev.meta.totalPages,
+        },
+        files: {
+          ...prev.files,
+          [targetDivision]: upsertDivisionTimetableFile(
+            prev.files[targetDivision],
+            entry,
+            options?.replaceFileId
+          ),
+        },
+      }));
     },
     []
   );
 
   const removeTimetableFile = useCallback((division: DivisionId, fileId: string) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
@@ -1422,7 +1464,7 @@ export function useTimetableStore() {
       };
       const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
       const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      const nextDb: PersistedTimetableDatabase = {
+      return {
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: latest
           ? {
@@ -1434,12 +1476,11 @@ export function useTimetableStore() {
           : EMPTY_TIMETABLE_DB.meta,
         files: nextFiles,
       };
-      persistTimetableSnapshot(nextDb);
-      return nextDb;
     });
   }, []);
 
   const clearTimetableDivision = useCallback((division: DivisionId) => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
@@ -1448,7 +1489,7 @@ export function useTimetableStore() {
       };
       const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
       const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      const nextDb: PersistedTimetableDatabase = {
+      return {
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: latest
           ? {
@@ -1460,22 +1501,26 @@ export function useTimetableStore() {
           : EMPTY_TIMETABLE_DB.meta,
         files: nextFiles,
       };
-      persistTimetableSnapshot(nextDb);
-      return nextDb;
     });
   }, []);
 
   const clearAllTimetable = useCallback(() => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    lastPersistedDbRef.current = EMPTY_TIMETABLE_DB;
     persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
     setDb(EMPTY_TIMETABLE_DB);
   }, []);
 
   const resetAllTimetable = useCallback(() => {
+    mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    const reqSeq = mutationSeqRef.current;
     setIsLoading(true);
     void loadDefaultTimetableDatabase()
       .then((defaultDb) => {
+        if (mutationSeqRef.current !== reqSeq) return;
+        lastPersistedDbRef.current = defaultDb;
         persistTimetableSnapshot(defaultDb);
         setDb(defaultDb);
       })

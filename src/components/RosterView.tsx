@@ -64,7 +64,7 @@ function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
   );
 }
 
-export const RosterView: React.FC<RosterViewProps> = ({
+export const RosterView: React.FC<RosterViewProps> = React.memo(({
   roster,
   isLoading,
   onOpenImport,
@@ -352,4 +352,4 @@ export const RosterView: React.FC<RosterViewProps> = ({
       </div>
     </div>
   );
-};
+});

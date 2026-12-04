@@ -69,7 +69,7 @@ interface MyScheduleViewProps {
   isLoading?: boolean;
 }
 
-export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
+export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   activeDivision,
   divisionLabel,
   onSelectDivision,
@@ -109,12 +109,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
   const [holidayScheduleOpen, setHolidayScheduleOpen] = useState(false);
 
   React.useEffect(() => {
-    if (allJobs.length === 0) {
+    if (allJobs.length === 0 || !myJob) {
       setJobPickerOpen(false);
       setJobQuery('');
       setExpandedLegs({});
     }
-  }, [allJobs.length]);
+  }, [allJobs.length, myJob]);
+
+  React.useEffect(() => {
+    setExpandedLegs({});
+  }, [myJob?.id]);
 
   const filteredPickerJobs = useMemo(() => {
     const q = jobQuery.trim().toLowerCase();
@@ -1718,4 +1722,4 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Calendar,
@@ -12,54 +12,26 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { ImportExportView } from './components/ImportExportView';
+import { InstructionsView } from './components/InstructionsView';
+import { JobDetailDrawer } from './components/JobDetailDrawer';
 import { MyScheduleView } from './components/MyScheduleView';
+import { OvertimeDirectoryView } from './components/OvertimeDirectoryView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { RosterView } from './components/RosterView';
+import { StationCodesView } from './components/StationCodesView';
+import { ThemeColorButton } from './components/ThemeColorButton';
+import { TimetableDirectoryView } from './components/TimetableDirectoryView';
+import { useCrewBoardStore } from './hooks/useCrewBoardStore';
+import { useRosterStore } from './hooks/useRosterStore';
+import { useTimetableStore } from './hooks/useTimetableStore';
+import { ALL_DAYS, CrewJob, DayCode, DIVISIONS, DivisionId } from './types/schedule';
+import { formatDaysLabel } from './utils/crewboardParser';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
   OvertimeViewState,
 } from './utils/overtimeCalculator';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { ThemeColorButton } from './components/ThemeColorButton';
-import {
-  applyThemeColorPrefs,
-  getSurfaceThemeColor,
-  loadThemeColorPrefs,
-  saveThemeColorPrefs,
-  ThemeColorPrefs,
-} from './utils/themeColors';
-
-const ImportExportView = lazy(() =>
-  import('./components/ImportExportView').then((m) => ({ default: m.ImportExportView }))
-);
-const InstructionsView = lazy(() =>
-  import('./components/InstructionsView').then((m) => ({ default: m.InstructionsView }))
-);
-const JobDetailDrawer = lazy(() =>
-  import('./components/JobDetailDrawer').then((m) => ({ default: m.JobDetailDrawer }))
-);
-const OvertimeDirectoryView = lazy(() =>
-  import('./components/OvertimeDirectoryView').then((m) => ({ default: m.OvertimeDirectoryView }))
-);
-const RosterView = lazy(() =>
-  import('./components/RosterView').then((m) => ({ default: m.RosterView }))
-);
-const StationCodesView = lazy(() =>
-  import('./components/StationCodesView').then((m) => ({ default: m.StationCodesView }))
-);
-const TimetableDirectoryView = lazy(() =>
-  import('./components/TimetableDirectoryView').then((m) => ({ default: m.TimetableDirectoryView }))
-);
-
-const VIEW_SUSPENSE_FALLBACK = (
-  <div className="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-    Loading...
-  </div>
-);
-import { useCrewBoardStore } from './hooks/useCrewBoardStore';
-import { useRosterStore } from './hooks/useRosterStore';
-import { useTimetableStore } from './hooks/useTimetableStore';
-import { ALL_DAYS, DayCode, DIVISIONS, DivisionId } from './types/schedule';
-import { formatDaysLabel } from './utils/crewboardParser';
 import {
   calculateDurationMinutes,
   calculateWeeklyOvertimeMinutes,
@@ -67,6 +39,13 @@ import {
   getWeekDates,
   resolveJobForDate,
 } from './utils/scheduleResolver';
+import {
+  applyThemeColorPrefs,
+  getSurfaceThemeColor,
+  loadThemeColorPrefs,
+  saveThemeColorPrefs,
+  ThemeColorPrefs,
+} from './utils/themeColors';
 
 type ActiveTab =
   | 'schedule'
@@ -131,9 +110,11 @@ function loadInitialTabScrollState(): {
       positions?: Partial<Record<ActiveTab, unknown>>;
     };
     const activeTab: ActiveTab =
-      isValidTab(parsed.activeTab) && (SHOW_STATION_CODES_TAB || parsed.activeTab !== 'stations')
-        ? parsed.activeTab
-        : 'schedule';
+      parsed.activeTab === 'releaseNotes'
+        ? 'instructions'
+        : isValidTab(parsed.activeTab) && (SHOW_STATION_CODES_TAB || parsed.activeTab !== 'stations')
+          ? parsed.activeTab
+          : 'schedule';
     const positions: Record<ActiveTab, number> = { ...DEFAULT_TAB_SCROLL_POSITIONS };
     if (parsed.positions && typeof parsed.positions === 'object') {
       (Object.keys(DEFAULT_TAB_SCROLL_POSITIONS) as ActiveTab[]).forEach((tab) => {
@@ -224,6 +205,30 @@ export default function App() {
   );
 
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
+  const mobileNavRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    const navEl = mobileNavRef.current;
+    if (!navEl) return;
+    const activeBtn = navEl.querySelector<HTMLElement>('[aria-current="page"]');
+    if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     try {
@@ -262,11 +267,9 @@ export default function App() {
     }
   }, [darkMode, themeColorPrefs.surface]);
 
-  const handleSelectDivision = (next: DivisionId) => {
-    if (next !== activeDivision) {
-      setActiveDivision(next);
-    }
-  };
+  const handleSelectDivision = useCallback((next: DivisionId) => {
+    setActiveDivision((prev) => (prev === next ? prev : next));
+  }, []);
 
   // Look up detail job across the entire pooled crew board resource
   const detailJob = useMemo(
@@ -322,22 +325,65 @@ export default function App() {
 
   const [overtimeWarmReady, setOvertimeWarmReady] = useState(false);
 
+  // Pre-warm all visible tabs and weekly overtime calculations right after first paint
+  // so first-click switching to any tab is instantaneous with zero mount/compute lag.
   useEffect(() => {
-    if (overtimeWarmReady) return;
-    if (activeTab === 'overtime') {
+    let cancelled = false;
+    const warmAll = () => {
+      if (cancelled) return;
+      setVisitedTabs((prev) => {
+        if (
+          prev.schedule &&
+          prev.trains &&
+          prev.overtime &&
+          prev.roster &&
+          prev.deadhead &&
+          prev.instructions &&
+          prev.import
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          schedule: true,
+          trains: true,
+          overtime: true,
+          roster: true,
+          deadhead: true,
+          instructions: true,
+          import: true,
+        };
+      });
       setOvertimeWarmReady(true);
-      return;
-    }
+    };
+
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-    if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(() => setOvertimeWarmReady(true), { timeout: 600 });
-      return () => w.cancelIdleCallback?.(id);
+
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (typeof w.requestIdleCallback === 'function') {
+        idleId = w.requestIdleCallback(warmAll, { timeout: 120 });
+      } else {
+        timerId = window.setTimeout(warmAll, 32);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      if (idleId !== null) w.cancelIdleCallback?.(idleId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'overtime' && !overtimeWarmReady) {
+      setOvertimeWarmReady(true);
     }
-    const tid = window.setTimeout(() => setOvertimeWarmReady(true), 120);
-    return () => window.clearTimeout(tid);
   }, [activeTab, overtimeWarmReady]);
 
   const shouldComputeOvertime =
@@ -366,10 +412,12 @@ export default function App() {
   );
   const scrollPositionsRef = useRef<Record<ActiveTab, number>>(initialTabState.positions);
   const isRestoringScrollRef = useRef(false);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
 
   const navigateToTab = useCallback(
     (nextTab: ActiveTab, options?: { resetTargetScroll?: boolean }) => {
-      scrollPositionsRef.current[activeTab] = getWindowScrollY();
+      scrollPositionsRef.current[activeTabRef.current] = getWindowScrollY();
       if (options?.resetTargetScroll) {
         scrollPositionsRef.current[nextTab] = 0;
       }
@@ -377,8 +425,60 @@ export default function App() {
       setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
       setActiveTab(nextTab);
     },
-    [activeTab]
+    []
   );
+
+  const handleOpenImport = useCallback(() => {
+    navigateToTab('import');
+  }, [navigateToTab]);
+
+  const handleSelectJobDetail = useCallback((job: CrewJob) => {
+    setDetailJobId(job.id);
+  }, []);
+
+  const handleCloseJobDetail = useCallback(() => {
+    setDetailJobId(null);
+  }, []);
+
+  const handleSelectMyJob = useCallback(
+    (jobId: string, targetDivision?: DivisionId) => {
+      if (targetDivision) {
+        handleSelectDivision(targetDivision);
+      }
+      store.setSelectedJobId(jobId, targetDivision);
+    },
+    [handleSelectDivision, store.setSelectedJobId]
+  );
+
+  const handleSelectJobInSchedule = useCallback(
+    (job: CrewJob) => {
+      const targetDiv = job.division || 'hoboken';
+      handleSelectDivision(targetDiv);
+      store.setSelectedJobId(job.id, targetDiv);
+      navigateToTab('schedule', { resetTargetScroll: true });
+    },
+    [handleSelectDivision, store.setSelectedJobId, navigateToTab]
+  );
+
+  const handleViewJobInSchedule = useCallback(
+    (id: string) => {
+      const targetJob = store.pooledJobs.find((j) => j.id === id);
+      const targetDiv = targetJob?.division || 'hoboken';
+      handleSelectDivision(targetDiv);
+      store.setSelectedJobId(id, targetDiv);
+      setDetailJobId(null);
+      navigateToTab('schedule', { resetTargetScroll: true });
+    },
+    [store.pooledJobs, handleSelectDivision, store.setSelectedJobId, navigateToTab]
+  );
+
+  const handleClearAllUploads = useCallback(() => {
+    store.clearAllSources();
+    timetable.clearAllTimetable();
+    rosterStore.clearRoster();
+    setDetailJobId(null);
+    setOvertimeViewState(DEFAULT_OVERTIME_VIEW_STATE);
+  }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster]);
 
   useLayoutEffect(() => {
     const targetY = scrollPositionsRef.current[activeTab] ?? 0;
@@ -522,7 +622,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
+        <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-4">
           {/* Saved My Job Shortcut above Jobs & Trains */}
           <div className="mb-3 border-b border-slate-200 pb-3 dark:border-slate-800">
             {store.pinnedMyJob ? (
@@ -726,7 +826,7 @@ export default function App() {
 
           <div className="pt-1.5 text-center">
             <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.4 · viasacra89
+              Version 1.0.5 · viasacra89
             </p>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
@@ -799,15 +899,10 @@ export default function App() {
                 pinnedMyJobId={store.pinnedMyJobId}
                 resolveAssignmentCode={timetable.resolveAssignmentCode}
                 getOffDutyTime={timetable.getOffDutyTime}
-                onSelectMyJob={(jobId, targetDivision) => {
-                  if (targetDivision && targetDivision !== activeDivision) {
-                    handleSelectDivision(targetDivision);
-                  }
-                  store.setSelectedJobId(jobId, targetDivision);
-                }}
+                onSelectMyJob={handleSelectMyJob}
                 onTogglePinMyJob={store.togglePinMyJob}
-                onSelectJobDetail={(job) => setDetailJobId(job.id)}
-                onOpenImport={() => navigateToTab('import')}
+                onSelectJobDetail={handleSelectJobDetail}
+                onOpenImport={handleOpenImport}
                 getJobForDate={store.getJobForDate}
                 isLoading={store.isLoading}
               />
@@ -816,55 +911,44 @@ export default function App() {
 
           {visitedTabs.trains && (
             <div className={activeTab === 'trains' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <TimetableDirectoryView
-                  trains={timetable.trains}
-                  yardMoves={timetable.yardMoves}
-                  jobs={store.pooledJobs}
-                  resolveAssignmentCode={timetable.resolveAssignmentCode}
-                  onSelectJobDetail={(job) => setDetailJobId(job.id)}
-                  onOpenImport={() => navigateToTab('import')}
-                  isLoading={timetable.isLoading}
-                />
-              </Suspense>
+              <TimetableDirectoryView
+                trains={timetable.trains}
+                yardMoves={timetable.yardMoves}
+                jobs={store.pooledJobs}
+                resolveAssignmentCode={timetable.resolveAssignmentCode}
+                onSelectJobDetail={handleSelectJobDetail}
+                onOpenImport={handleOpenImport}
+                isLoading={timetable.isLoading}
+              />
             </div>
           )}
 
           {visitedTabs.overtime && (
             <div className={activeTab === 'overtime' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <OvertimeDirectoryView
-                  allJobs={store.pooledJobs}
-                  todayIso={store.todayIso}
-                  pinnedMyJobId={store.pinnedMyJobId}
-                  getOffDutyTime={timetable.getOffDutyTime}
-                  getJobForDate={store.getJobForDate}
-                  precomputedRows={precomputedOvertimeRows}
-                  viewState={overtimeViewState}
-                  onChangeViewState={setOvertimeViewState}
-                  onTogglePinMyJob={store.togglePinMyJob}
-                  onSelectJobInSchedule={(job) => {
-                    const targetDiv = job.division || 'hoboken';
-                    handleSelectDivision(targetDiv);
-                    store.setSelectedJobId(job.id, targetDiv);
-                    navigateToTab('schedule', { resetTargetScroll: true });
-                  }}
-                  onOpenImport={() => navigateToTab('import')}
-                  isLoading={store.isLoading}
-                />
-              </Suspense>
+              <OvertimeDirectoryView
+                allJobs={store.pooledJobs}
+                todayIso={store.todayIso}
+                pinnedMyJobId={store.pinnedMyJobId}
+                getOffDutyTime={timetable.getOffDutyTime}
+                getJobForDate={store.getJobForDate}
+                precomputedRows={precomputedOvertimeRows}
+                viewState={overtimeViewState}
+                onChangeViewState={setOvertimeViewState}
+                onTogglePinMyJob={store.togglePinMyJob}
+                onSelectJobInSchedule={handleSelectJobInSchedule}
+                onOpenImport={handleOpenImport}
+                isLoading={store.isLoading}
+              />
             </div>
           )}
 
           {visitedTabs.roster && (
             <div className={activeTab === 'roster' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <RosterView
-                  roster={rosterStore.roster}
-                  isLoading={rosterStore.isLoading}
-                  onOpenImport={() => navigateToTab('import')}
-                />
-              </Suspense>
+              <RosterView
+                roster={rosterStore.roster}
+                isLoading={rosterStore.isLoading}
+                onOpenImport={handleOpenImport}
+              />
             </div>
           )}
 
@@ -886,44 +970,34 @@ export default function App() {
 
           {visitedTabs.stations && (
             <div className={activeTab === 'stations' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <StationCodesView />
-              </Suspense>
+              <StationCodesView />
             </div>
           )}
 
           {visitedTabs.instructions && (
             <div className={activeTab === 'instructions' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <InstructionsView />
-              </Suspense>
+              <InstructionsView />
             </div>
           )}
 
           {visitedTabs.import && (
             <div className={activeTab === 'import' ? 'block' : 'hidden'}>
-              <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
-                <ImportExportView
-                  sources={store.sources}
-                  timetableSources={timetable.sources}
-                  bulletins={store.bulletins}
-                  roster={rosterStore.roster}
-                  todayIso={store.todayIso}
-                  onImportSourceJobs={store.importSourceJobs}
-                  onImportTimetable={timetable.importTimetable}
-                  onMergeBulletin={store.mergeBulletin}
-                  onRemoveBulletin={store.removeBulletin}
-                  onRemoveSourceFile={store.removeSourceFile}
-                  onRemoveTimetableFile={timetable.removeTimetableFile}
-                  onSaveRoster={rosterStore.setRoster}
-                  onRemoveRoster={rosterStore.clearRoster}
-                  onClearAllUploads={() => {
-                    store.clearAllSources();
-                    timetable.clearAllTimetable();
-                    rosterStore.clearRoster();
-                  }}
-                />
-              </Suspense>
+              <ImportExportView
+                sources={store.sources}
+                timetableSources={timetable.sources}
+                bulletins={store.bulletins}
+                roster={rosterStore.roster}
+                todayIso={store.todayIso}
+                onImportSourceJobs={store.importSourceJobs}
+                onImportTimetable={timetable.importTimetable}
+                onMergeBulletin={store.mergeBulletin}
+                onRemoveBulletin={store.removeBulletin}
+                onRemoveSourceFile={store.removeSourceFile}
+                onRemoveTimetableFile={timetable.removeTimetableFile}
+                onSaveRoster={rosterStore.setRoster}
+                onRemoveRoster={rosterStore.clearRoster}
+                onClearAllUploads={handleClearAllUploads}
+              />
             </div>
           )}
 
@@ -938,26 +1012,17 @@ export default function App() {
 
       {/* Job Detail Slide-Over */}
       {detailJob && (
-        <Suspense fallback={null}>
-          <JobDetailDrawer
-            job={detailJob}
-            allJobs={store.pooledJobs}
-            isMyJob={detailJob.id === store.pinnedMyJobId}
-            resolveAssignmentCode={timetable.resolveAssignmentCode}
-            getOffDutyTime={timetable.getOffDutyTime}
-            onClose={() => setDetailJobId(null)}
-            onTogglePinMyJob={store.togglePinMyJob}
-            onViewInSchedule={(id) => {
-              const targetJob = store.pooledJobs.find((j) => j.id === id);
-              const targetDiv = targetJob?.division || 'hoboken';
-              handleSelectDivision(targetDiv);
-              store.setSelectedJobId(id, targetDiv);
-              setDetailJobId(null);
-              navigateToTab('schedule', { resetTargetScroll: true });
-            }}
-            onSelectJobDetail={(job) => setDetailJobId(job.id)}
-          />
-        </Suspense>
+        <JobDetailDrawer
+          job={detailJob}
+          allJobs={store.pooledJobs}
+          isMyJob={detailJob.id === store.pinnedMyJobId}
+          resolveAssignmentCode={timetable.resolveAssignmentCode}
+          getOffDutyTime={timetable.getOffDutyTime}
+          onClose={handleCloseJobDetail}
+          onTogglePinMyJob={store.togglePinMyJob}
+          onViewInSchedule={handleViewJobInSchedule}
+          onSelectJobDetail={handleSelectJobDetail}
+        />
       )}
 
       {/* Mobile Bottom Navigation Bar (Apple iOS & Android thumb-zone nav) */}
@@ -965,7 +1030,7 @@ export default function App() {
         aria-label="Primary mobile navigation"
         className="no-print pb-safe pl-safe pr-safe fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
       >
-        <div className="flex h-14 items-center overflow-x-auto">
+        <div ref={mobileNavRef} className="no-scrollbar flex h-14 items-center overflow-x-auto">
           {(
             [
               { id: 'schedule' as ActiveTab, label: 'Jobs', Icon: Calendar },
