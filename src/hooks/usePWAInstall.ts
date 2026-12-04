@@ -1,13 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  getDeferredInstallPrompt,
+  subscribePWAInstall,
+  triggerNativePWAInstall,
+  wasAppInstalledEventFired,
+} from '../utils/pwaPromptCapture';
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+function detectStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  const displayModeStandalone =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(display-mode: standalone)').matches;
+  return displayModeStandalone || nav.standalone === true || wasAppInstalledEventFired();
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstallable, setIsInstallable] = useState<boolean>(
+    () => Boolean(getDeferredInstallPrompt())
+  );
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => detectStandalone());
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
   const [isMac, setIsMac] = useState(false);
@@ -20,11 +32,13 @@ export function usePWAInstall() {
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(display-mode: standalone)')
         : null;
-    const checkStandalone = () => {
-      const nav = window.navigator as Navigator & { standalone?: boolean };
-      setIsInstalled(Boolean(standaloneMedia?.matches) || nav.standalone === true);
+
+    const syncPromptState = () => {
+      setIsInstallable(Boolean(getDeferredInstallPrompt()));
+      setIsInstalled(detectStandalone());
     };
-    checkStandalone();
+
+    syncPromptState();
 
     const ua = window.navigator.userAgent.toLowerCase();
     const platform = (window.navigator.platform || '').toLowerCase();
@@ -32,7 +46,8 @@ export function usePWAInstall() {
       /iphone|ipad|ipod/.test(ua) ||
       (platform === 'macintel' && window.navigator.maxTouchPoints > 1);
     const isAndroidDevice = /android/.test(ua);
-    const isMacDesktop = !isAppleTouchDevice && (/macintosh|mac os x/.test(ua) || platform.includes('mac'));
+    const isMacDesktop =
+      !isAppleTouchDevice && (/macintosh|mac os x/.test(ua) || platform.includes('mac'));
     const isWindowsDesktop = /windows|win32|win64/.test(ua) || platform.includes('win');
     const isLinuxDesktop =
       !isAndroidDevice && (/linux|x11/.test(ua) || platform.includes('linux'));
@@ -46,53 +61,39 @@ export function usePWAInstall() {
     setIsLinux(isLinuxDesktop);
     setIsSafari(isSafariBrowser);
 
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
     if (standaloneMedia) {
       if (typeof standaloneMedia.addEventListener === 'function') {
-        standaloneMedia.addEventListener('change', checkStandalone);
+        standaloneMedia.addEventListener('change', syncPromptState);
       } else if (typeof standaloneMedia.addListener === 'function') {
-        standaloneMedia.addListener(checkStandalone);
+        standaloneMedia.addListener(syncPromptState);
       }
     }
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
+
+    const unsubscribe = subscribePWAInstall(syncPromptState);
 
     return () => {
+      unsubscribe();
       if (standaloneMedia) {
         if (typeof standaloneMedia.removeEventListener === 'function') {
-          standaloneMedia.removeEventListener('change', checkStandalone);
+          standaloneMedia.removeEventListener('change', syncPromptState);
         } else if (typeof standaloneMedia.removeListener === 'function') {
-          standaloneMedia.removeListener(checkStandalone);
+          standaloneMedia.removeListener(syncPromptState);
         }
       }
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, []);
 
-  const install = async () => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
+  const install = useCallback(async () => {
+    const outcome = await triggerNativePWAInstall();
+    setIsInstallable(Boolean(getDeferredInstallPrompt()));
     if (outcome === 'accepted') {
       setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
     }
-    return false;
-  };
+    return outcome;
+  }, []);
 
   return {
-    isInstallable: Boolean(deferredPrompt),
+    isInstallable,
     isInstalled,
     isIOS,
     isAndroid,

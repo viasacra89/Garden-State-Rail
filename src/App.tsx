@@ -4,7 +4,6 @@ import {
   Calendar,
   DollarSign,
   FolderSync,
-  Hash,
   MapPin,
   Menu,
   Moon,
@@ -64,7 +63,6 @@ type ActiveTab =
   | 'trains'
   | 'overtime'
   | 'roster'
-  | 'codes'
   | 'deadhead'
   | 'stations'
   | 'instructions'
@@ -77,7 +75,6 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   trains: 'Trains',
   overtime: 'Overtime',
   roster: 'Roster',
-  codes: 'Door Codes',
   deadhead: 'Deadhead',
   stations: 'Station Codes',
   instructions: 'Instructions',
@@ -91,7 +88,6 @@ const DEFAULT_TAB_SCROLL_POSITIONS: Record<ActiveTab, number> = {
   trains: 0,
   overtime: 0,
   roster: 0,
-  codes: 0,
   deadhead: 0,
   stations: 0,
   instructions: 0,
@@ -104,7 +100,6 @@ function isValidTab(value: unknown): value is ActiveTab {
     value === 'trains' ||
     value === 'overtime' ||
     value === 'roster' ||
-    value === 'codes' ||
     value === 'deadhead' ||
     value === 'stations' ||
     value === 'instructions' ||
@@ -200,7 +195,6 @@ export default function App() {
     trains: initialTabState.activeTab === 'trains',
     overtime: initialTabState.activeTab === 'overtime',
     roster: initialTabState.activeTab === 'roster',
-    codes: initialTabState.activeTab === 'codes',
     deadhead: initialTabState.activeTab === 'deadhead',
     stations: initialTabState.activeTab === 'stations',
     instructions: initialTabState.activeTab === 'instructions',
@@ -637,22 +631,6 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
-                navigateToTab('codes');
-                setSidebarOpen(false);
-              }}
-              className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                activeTab === 'codes'
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/70 dark:hover:text-white'
-              }`}
-            >
-              <Hash className="h-4 w-4 shrink-0" />
-              <span>Door Codes</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
                 navigateToTab('deadhead');
                 setSidebarOpen(false);
               }}
@@ -722,7 +700,7 @@ export default function App() {
 
           <div className="pt-1.5 text-center">
             <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.0 · viasacra89
+              Version 1.0.1 · viasacra89
             </p>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
@@ -870,22 +848,6 @@ export default function App() {
             </div>
           )}
 
-          {visitedTabs.codes && (
-            <div className={activeTab === 'codes' ? 'block' : 'hidden'}>
-              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                  <Hash className="h-6 w-6" />
-                </div>
-                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-                  Work in Progress
-                </h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Door codes directory and reference features are currently under development.
-                </p>
-              </div>
-            </div>
-          )}
-
           {visitedTabs.deadhead && (
             <div className={activeTab === 'deadhead' ? 'block' : 'hidden'}>
               <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
@@ -986,7 +948,6 @@ export default function App() {
               { id: 'trains' as ActiveTab, label: 'Trains', Icon: TrainFront },
               { id: 'overtime' as ActiveTab, label: 'Overtime', Icon: DollarSign },
               { id: 'roster' as ActiveTab, label: 'Roster', Icon: Users },
-              { id: 'codes' as ActiveTab, label: 'Door Codes', Icon: Hash },
               { id: 'deadhead' as ActiveTab, label: 'Deadhead', Icon: Route },
               ...(SHOW_STATION_CODES_TAB
                 ? [{ id: 'stations' as ActiveTab, label: 'Stations', Icon: MapPin }]

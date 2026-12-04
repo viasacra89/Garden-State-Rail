@@ -335,7 +335,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({
         </div>
 
         <footer className="mt-6 text-center text-xs text-slate-400 dark:text-slate-500">
-          <p className="font-mono text-[11px]">Version 1.0.0 · viasacra89</p>
+          <p className="font-mono text-[11px]">Version 1.0.1 · viasacra89</p>
           <p className="mt-1">Not affiliated with, endorsed by, or connected to NJ Transit</p>
         </footer>
       </main>
