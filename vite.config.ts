@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   const rootDir = import.meta.dirname;
-  let version = '1.8';
+  let version = '1.0.9';
   const hash = crypto.createHash('sha256');
 
   try {

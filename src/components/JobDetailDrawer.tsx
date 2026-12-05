@@ -5,6 +5,7 @@ import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore
 import {
   calculateTotalHours,
   formatHosType,
+  getPendingEffectiveDateInfo,
   hasValidDutyTime,
   INCOMPLETE_CREW_BOARD_MESSAGE,
   isProseYardInstruction,
@@ -115,6 +116,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
   const hasIncompleteRegular =
     regularRows.length === 0 || regularRows.some((item) => item.isIncomplete);
   const hasIncompleteHoliday = holidayRows.some((item) => item.isIncomplete);
+  const pendingEffectiveInfo = getPendingEffectiveDateInfo(job);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40">
@@ -127,6 +129,12 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
               <span>{job.terminal}</span>
               <span aria-hidden="true">·</span>
               <span>{job.category}</span>
+              {job.effectiveDate && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Effective {job.effectiveDate}</span>
+                </>
+              )}
             </div>
             <div className="mt-1.5 flex items-baseline gap-3">
               <h2 className="font-mono text-2xl font-bold text-slate-900 dark:text-white">
@@ -175,6 +183,16 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
 
         {/* Drawer Scroll Body */}
         <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+          {pendingEffectiveInfo.isPending && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{pendingEffectiveInfo.warningMessage}</span>
+            </div>
+          )}
+
           {/* Regular Schedule Table */}
           <div>
             <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">

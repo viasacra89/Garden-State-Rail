@@ -31,6 +31,7 @@ import {
   formatReadableDate,
   getDayCodeFromDate,
   getHolidayNameForDate,
+  getPendingEffectiveDateInfo,
   getUpcomingHolidays,
   getWeekDates,
   hasValidDutyTime,
@@ -1030,6 +1031,19 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     regularScheduleRows.length === 0 || regularScheduleRows.some((item) => item.isIncomplete);
   const hasIncompleteHolidayRow = holidayScheduleRows.some((item) => item.isIncomplete);
 
+  const todayPendingInfo = getPendingEffectiveDateInfo(activeJob, selectedDate);
+  let weekPendingInfo = getPendingEffectiveDateInfo(null);
+  if (todayPendingInfo.isPending) {
+    for (const d of weekDates) {
+      const dateJob = getJobForDate ? getJobForDate(myJob, d) : myJob;
+      const info = getPendingEffectiveDateInfo(dateJob, d);
+      if (info.isPending) {
+        weekPendingInfo = info;
+        break;
+      }
+    }
+  }
+
   const renderStatusLabel = (status: typeof resolvedToday.status) => {
     switch (status) {
       case 'SCHEDULED':
@@ -1114,6 +1128,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     ) : (
                       filteredPickerJobs.map((j) => {
                         const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
+                        const pickerPending = getPendingEffectiveDateInfo(j, todayStr);
                         return (
                         <button
                           key={j.id}
@@ -1128,7 +1143,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                           }`}
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                                 {j.symbol}
                               </span>
@@ -1138,6 +1153,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                               {jobDiv !== activeDivision && (
                                 <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                   {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
+                                </span>
+                              )}
+                              {pickerPending.isPending && (
+                                <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  {pickerPending.shortLabel}
                                 </span>
                               )}
                             </div>
@@ -1231,6 +1252,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="font-medium text-slate-700 dark:text-slate-300">{activeJob.terminal}</span>
+              {activeJob.effectiveDate && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span>Effective {activeJob.effectiveDate}</span>
+                </>
+              )}
             </div>
 
             <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -1244,6 +1271,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </div>
           </div>
         </div>
+
+        {todayPendingInfo.isPending && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{todayPendingInfo.warningMessage}</span>
+          </div>
+        )}
 
         {/* Key Operational Readout Row */}
         <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
@@ -1552,6 +1589,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         </div>
 
+        {weekPendingInfo.isPending && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{weekPendingInfo.warningMessage}</span>
+          </div>
+        )}
+
         {hasIncompleteWeekRow && (
           <div
             role="alert"
@@ -1677,6 +1724,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Regular Schedule
                 </h3>
+                {todayPendingInfo.isPending && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    {todayPendingInfo.shortLabel}
+                  </span>
+                )}
                 {hasIncompleteRegularRow && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -1697,6 +1750,15 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </button>
           {regularScheduleOpen && (
             <>
+              {todayPendingInfo.isPending && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{todayPendingInfo.warningMessage}</span>
+                </div>
+              )}
               {hasIncompleteRegularRow && (
                 <div
                   role="alert"

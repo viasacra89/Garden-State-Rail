@@ -351,6 +351,8 @@ function normalizeCrewBoardFileEntry(
         ...j,
         terminal: normalizeJobTerminal(j.symbol, j.terminal, j.category, division),
         effectiveDate: effectiveDate || j.effectiveDate,
+        effectiveIsoDate: effectiveIsoDate || j.effectiveIsoDate || null,
+        existsInCrewBoard: true,
       })
     ),
   };
@@ -648,13 +650,25 @@ export function computeEffectivePooledJobs(
     now?: Date;
     includePending?: boolean;
     activeCrewBoardIsoByDivision?: Record<DivisionId, string | null>;
+    allCrewBoardJobKeys?: Set<string>;
   }
 ): CrewJob[] {
   const byId = new Map<string, CrewJob>();
   const idBySymbolRole = new Map<string, string>();
+  const crewBoardJobKeys = options?.allCrewBoardJobKeys || new Set<string>();
+
+  if (!options?.allCrewBoardJobKeys) {
+    for (const j of baseJobs) {
+      crewBoardJobKeys.add(makeSymbolRoleKey(j.symbol, j.role));
+      crewBoardJobKeys.add(j.symbol.trim().toUpperCase());
+    }
+  }
 
   for (const j of baseJobs) {
-    byId.set(j.id, j);
+    byId.set(j.id, {
+      ...j,
+      existsInCrewBoard: true,
+    });
     idBySymbolRole.set(makeSymbolRoleKey(j.symbol, j.role), j.id);
   }
 
@@ -698,6 +712,11 @@ export function computeEffectivePooledJobs(
       const matchedId = targetRole ? idBySymbolRole.get(symRoleKey) : undefined;
       const matchedExisting = matchedId ? byId.get(matchedId) : undefined;
 
+      const jobExistsInCrewBoard =
+        Boolean(matchedExisting && matchedExisting.existsInCrewBoard !== false) ||
+        crewBoardJobKeys.has(symRoleKey) ||
+        crewBoardJobKeys.has(targetSymbol);
+
       const resolvedDivision: DivisionId = matchedExisting
         ? getJobSource(matchedExisting)
         : rawJob.division ||
@@ -738,9 +757,9 @@ export function computeEffectivePooledJobs(
       }
 
       const resolvedJobEffDate =
-        rawJob.effectiveDate ||
         (jobEffIso ? isoDateToUs(jobEffIso) : '') ||
         bulletin.effectiveDate ||
+        rawJob.effectiveDate ||
         matchedExisting?.effectiveDate ||
         '';
 
@@ -783,6 +802,7 @@ export function computeEffectivePooledJobs(
           effectiveDate: resolvedJobEffDate,
           effectiveIsoDate: jobEffIso,
           updatedAt: bulletin.uploadedAt,
+          existsInCrewBoard: jobExistsInCrewBoard,
         });
         byId.set(matchedExisting.id, merged);
       } else {
@@ -800,6 +820,7 @@ export function computeEffectivePooledJobs(
               effectiveDate: resolvedJobEffDate,
               effectiveIsoDate: jobEffIso,
               updatedAt: bulletin.uploadedAt,
+              existsInCrewBoard: jobExistsInCrewBoard,
             },
           ],
           resolvedDivision
@@ -833,6 +854,14 @@ export function computeEffectivePooledJobsFromFiles(
     ...(activeNwk ? activeNwk.jobs : []),
   ];
 
+  const allCrewBoardJobKeys = new Set<string>();
+  for (const f of [...(filesByDivision.hoboken || []), ...(filesByDivision.newark || [])]) {
+    for (const j of f.jobs || []) {
+      allCrewBoardJobKeys.add(makeSymbolRoleKey(j.symbol, j.role));
+      allCrewBoardJobKeys.add(j.symbol.trim().toUpperCase());
+    }
+  }
+
   // Exclude bulletins whose date is no longer in effect on targetIsoDate
   const validBulletins = bulletins.filter(
     (b) => !isBulletinExpiredForCrewBoard(b, filesByDivision, targetIsoDate)
@@ -840,6 +869,7 @@ export function computeEffectivePooledJobsFromFiles(
 
   return computeEffectivePooledJobs(baseJobs, validBulletins, {
     ...options,
+    allCrewBoardJobKeys,
     activeCrewBoardIsoByDivision: {
       hoboken: activeHob?.effectiveIsoDate || null,
       newark: activeNwk?.effectiveIsoDate || null,
@@ -931,7 +961,9 @@ function normalizePooledDb(
                 .slice(0, MAX_CREWBOARD_FILES_PER_DIVISION)
             : raw.files.newark,
       };
-      const bulletins = Array.isArray(raw.bulletins) ? raw.bulletins : [];
+      const bulletins = Array.isArray(raw.bulletins)
+        ? raw.bulletins.map((b) => normalizeBulletinEntry(b))
+        : [];
       return {
         schemaVersion: CREWBOARD_SCHEMA_VERSION,
         files,

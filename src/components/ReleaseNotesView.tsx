@@ -9,6 +9,15 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.0.9',
+    changes: [
+      'Added effective date notifications for jobs from Bulletins not yet in effect (e.g. DO-45 TC in Bulletin 49-2026T is in effect 12/13/2026).',
+      'Restricted effective date warnings strictly to newly advertised jobs that do not exist in the Crew Board, preventing false pending notices on existing Crew Board jobs.',
+      'Added effective date badges in Job Search results, warning banners across the Daily, Weekly, and Regular schedule cards, and effective date metadata in the Job Detail drawer.',
+      'Enhanced Bulletin code and filename parsing to flexibly handle variations in separators and optional trailing designations.',
+    ],
+  },
+  {
     version: '1.8',
     changes: [
       'Improved Bulletin PDF and Word parsing so non-abolished advertised jobs (including vacancies, re-advertisements, and hold downs such as DO-45 in Bulletin 49-2026T) are added to the job pool automatically without overwriting existing Crew Board assignments.',

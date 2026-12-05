@@ -74,6 +74,7 @@ export interface CrewJob {
   isCustom?: boolean;
   isModified?: boolean;
   updatedAt?: string;
+  existsInCrewBoard?: boolean;
 }
 
 export interface DateOverride {

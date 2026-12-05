@@ -1,5 +1,7 @@
 import { ALL_DAYS, CrewJob, DateOverride, DayCode, ResolvedDailySchedule } from '../types/schedule';
+import { isBulletinInEffectOnDate } from './bulletinNumber';
 import { canonicalizeHolidayName, extractLeadingHosFromAssignment } from './crewboardParser';
+import { effectiveDateToIso, isoDateToUs } from './effectiveDate';
 
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
@@ -166,6 +168,70 @@ export function hasValidDutyTime(timeStr?: string | null): boolean {
 
 export const INCOMPLETE_CREW_BOARD_MESSAGE =
   'INCOMPLETE INFORMATION IN THE CREW BOARD OR BULLETIN';
+
+export interface PendingEffectiveDateInfo {
+  isPending: boolean;
+  effectiveIsoDate: string | null;
+  effectiveUsDate: string;
+  warningMessage: string;
+  shortLabel: string;
+}
+
+export function getPendingEffectiveDateInfo(
+  job?: Pick<CrewJob, 'effectiveDate' | 'effectiveIsoDate' | 'existsInCrewBoard'> | null,
+  referenceIsoDate?: string,
+  now: Date = new Date()
+): PendingEffectiveDateInfo {
+  if (!job) {
+    return {
+      isPending: false,
+      effectiveIsoDate: null,
+      effectiveUsDate: '',
+      warningMessage: '',
+      shortLabel: '',
+    };
+  }
+  // Only add an effective warning date for jobs that do not exist in the Crew Board
+  if (job.existsInCrewBoard !== false) {
+    return {
+      isPending: false,
+      effectiveIsoDate: job.effectiveIsoDate || effectiveDateToIso(job.effectiveDate) || null,
+      effectiveUsDate: '',
+      warningMessage: '',
+      shortLabel: '',
+    };
+  }
+  const effIso = job.effectiveIsoDate || effectiveDateToIso(job.effectiveDate) || null;
+  if (!effIso) {
+    return {
+      isPending: false,
+      effectiveIsoDate: null,
+      effectiveUsDate: '',
+      warningMessage: '',
+      shortLabel: '',
+    };
+  }
+  const targetIso = referenceIsoDate || toISODate(now);
+  const inEffect = isBulletinInEffectOnDate(effIso, targetIso, now);
+  if (inEffect) {
+    return {
+      isPending: false,
+      effectiveIsoDate: effIso,
+      effectiveUsDate: isoDateToUs(effIso),
+      warningMessage: '',
+      shortLabel: '',
+    };
+  }
+  const effectiveUsDate = isoDateToUs(effIso);
+  const readable = formatReadableDate(effIso);
+  return {
+    isPending: true,
+    effectiveIsoDate: effIso,
+    effectiveUsDate,
+    warningMessage: `NOT YET IN EFFECT — THIS JOB IS IN EFFECT ${effectiveUsDate} (${readable})`,
+    shortLabel: `In effect ${effectiveUsDate}`,
+  };
+}
 
 /**
  * Calculates the elapsed duty duration in minutes between On Duty and Off Duty times,

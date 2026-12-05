@@ -87,29 +87,54 @@ export function computeTwoSundaysAfterDate(
 
 function parseABTFromString(text: string): ParsedBulletinCode | null {
   if (!text) return null;
-  // Matches A-BT where A = week of year (1..53), B = 2-digit or 4-digit year, followed by literal T
-  const match = text.match(/(?:^|[^0-9a-zA-Z])(\d{1,2})-(\d{2}|\d{4})T(?=$|[^0-9a-zA-Z])/i);
-  if (!match) return null;
+  const cleaned = text.replace(/\.(pdf|docx?|rtf)$/i, '').trim();
 
-  const week = parseInt(match[1], 10);
-  const rawYear = parseInt(match[2], 10);
-  if (!Number.isFinite(week) || week < 1 || week > 53) return null;
+  // Pattern 1: Week (1-53) separator Year (2 or 4 digits) with optional trailing T or B
+  // Matches e.g. "49-2026T", "49-2026", "49-26T", "49-26", "49 2026", "49_2026T"
+  const match1 = cleaned.match(/(?:^|[^0-9a-zA-Z])(\d{1,2})[\s_/-]+(\d{2}|\d{4})(?:T|B)?(?=$|[^0-9a-zA-Z])/i);
+  if (match1) {
+    const week = parseInt(match1[1], 10);
+    const rawYear = parseInt(match1[2], 10);
+    if (Number.isFinite(week) && week >= 1 && week <= 53) {
+      const fullYear = match1[2].length === 2 ? 2000 + rawYear : rawYear;
+      if (fullYear >= 1990 && fullYear <= 2100) {
+        const code = `${week}-${match1[2]}T`;
+        const sortNumber = fullYear * 100 + week;
+        const { effectiveIsoDate, effectiveDisplay } = computeBulletinEffectiveSunday(week, fullYear);
+        return {
+          code,
+          week,
+          year: fullYear,
+          sortNumber,
+          effectiveIsoDate,
+          effectiveDisplay,
+        };
+      }
+    }
+  }
 
-  const fullYear = match[2].length === 2 ? 2000 + rawYear : rawYear;
-  if (fullYear < 1990 || fullYear > 2100) return null;
+  // Pattern 2: "Bulletin [No.] <week>" with 4-digit year in string or defaulting to current year
+  const match2 = cleaned.match(/(?:bulletin|bltn|bull)[\s._#-]*(?:no\.?|#)?[\s._#-]*(\d{1,2})(?=$|[^0-9])/i);
+  if (match2) {
+    const week = parseInt(match2[1], 10);
+    if (Number.isFinite(week) && week >= 1 && week <= 53) {
+      const yearMatch = cleaned.match(/(?:^|[^0-9])(20\d{2})(?=$|[^0-9])/);
+      const fullYear = yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear();
+      const code = `${week}-${fullYear}T`;
+      const sortNumber = fullYear * 100 + week;
+      const { effectiveIsoDate, effectiveDisplay } = computeBulletinEffectiveSunday(week, fullYear);
+      return {
+        code,
+        week,
+        year: fullYear,
+        sortNumber,
+        effectiveIsoDate,
+        effectiveDisplay,
+      };
+    }
+  }
 
-  const code = `${match[1]}-${match[2]}T`;
-  const sortNumber = fullYear * 100 + week;
-  const { effectiveIsoDate, effectiveDisplay } = computeBulletinEffectiveSunday(week, fullYear);
-
-  return {
-    code,
-    week,
-    year: fullYear,
-    sortNumber,
-    effectiveIsoDate,
-    effectiveDisplay,
-  };
+  return null;
 }
 
 export interface BulletinFilenameValidationResult {
@@ -159,9 +184,32 @@ export function validateBulletinFilename(
     return { valid: false, parsed: null, isRevised: false, reason: 'format', allowedYears };
   }
 
-  const match = baseName.match(/^(?:Bulletin[\s_-]*)?(\d{2})-(\d{2}|\d{4})T(?=$|[^0-9a-zA-Z])/i);
+  const match = baseName.match(/^(?:Bulletin[\s._#-]*)?(?:no\.?\s*)?(\d{1,2})[\s_/-]+(\d{2}|\d{4})(?:T|B)?(?=$|[^0-9a-zA-Z])/i);
   if (!match) {
-    return { valid: false, parsed: null, isRevised, reason: 'format', allowedYears };
+    const singleMatch = baseName.match(/^(?:Bulletin[\s._#-]*)?(?:no\.?\s*)?(\d{1,2})(?=$|[^0-9a-zA-Z])/i);
+    if (singleMatch) {
+      const week = parseInt(singleMatch[1], 10);
+      if (Number.isFinite(week) && week >= 1 && week <= 53) {
+        const fullYear = currentYear;
+        const code = `${week}-${fullYear}T`;
+        const sortNumber = fullYear * 100 + week;
+        const { effectiveIsoDate, effectiveDisplay } = computeBulletinEffectiveSunday(week, fullYear);
+        return {
+          valid: true,
+          parsed: {
+            code,
+            week,
+            year: fullYear,
+            sortNumber,
+            effectiveIsoDate,
+            effectiveDisplay,
+          },
+          isRevised,
+          allowedYears,
+        };
+      }
+    }
+    return { valid: false, parsed: null, isRevised: false, reason: 'format', allowedYears };
   }
 
   const week = parseInt(match[1], 10);

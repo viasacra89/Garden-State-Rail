@@ -25,6 +25,7 @@ import {
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
 import {
+  getPendingEffectiveDateInfo,
   hasValidDutyTime,
   INCOMPLETE_CREW_BOARD_MESSAGE,
 } from '../utils/scheduleResolver';
@@ -334,6 +335,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                       item.overtimeMinutes !== null && item.overtimeMinutes > 0;
 
                     const isLastSelected = item.job.id === lastSelectedJobId;
+                    const pendingInfo = getPendingEffectiveDateInfo(item.job, todayIso);
 
                     return (
                       <tr
@@ -373,6 +375,15 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                               {item.onDuty}
                             </span>
                           </div>
+                          {pendingInfo.isPending && (
+                            <div
+                              role="alert"
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-400"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              <span>{pendingInfo.warningMessage}</span>
+                            </div>
+                          )}
                           {item.hasIncompleteDutyTime && (
                             <div
                               role="alert"
