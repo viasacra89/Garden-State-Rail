@@ -403,7 +403,7 @@ const STATION_AFFIX_NAMES: Record<string, string> = {
   BR: 'Newark Broad St',
   SEC: 'Secaucus',
   MN: 'Morristown',
-  M1: 'Bay Street (Montclair)',
+  M1: 'Montclair State Univ.',
   MO: 'Montclair',
   MW: 'Maplewood',
   HB: 'Hoboken',

@@ -6,13 +6,26 @@ import {
   wasAppInstalledEventFired,
 } from '../utils/pwaPromptCapture';
 
-function detectStandalone(): boolean {
+export function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };
-  const displayModeStandalone =
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(display-mode: standalone)').matches;
-  return displayModeStandalone || nav.standalone === true || wasAppInstalledEventFired();
+  const hasMatchMedia = typeof window.matchMedia === 'function';
+  const displayModeInstalled =
+    hasMatchMedia &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches ||
+      window.matchMedia('(display-mode: window-controls-overlay)').matches);
+  const androidAppReferrer =
+    typeof document !== 'undefined' &&
+    typeof document.referrer === 'string' &&
+    document.referrer.startsWith('android-app://');
+  return (
+    displayModeInstalled ||
+    nav.standalone === true ||
+    androidAppReferrer ||
+    wasAppInstalledEventFired()
+  );
 }
 
 export function usePWAInstall() {

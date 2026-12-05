@@ -14,6 +14,8 @@ interface ThemeColorButtonProps {
   darkMode: boolean;
   onChangePrefs: (next: ThemeColorPrefs) => void;
   onChangeDarkMode: (next: boolean) => void;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
 }
 
 export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
@@ -21,8 +23,17 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
   darkMode,
   onChangePrefs,
   onChangeDarkMode,
+  open: controlledOpen,
+  onOpenChange,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
 
   useEffect(() => {
     if (!open) return;

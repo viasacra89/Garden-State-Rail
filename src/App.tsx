@@ -26,8 +26,27 @@ import { StationCodesView } from './components/StationCodesView';
 import { ThemeColorButton } from './components/ThemeColorButton';
 import { TimetableDirectoryView } from './components/TimetableDirectoryView';
 import { useCrewBoardStore } from './hooks/useCrewBoardStore';
+import { detectStandalone } from './hooks/usePWAInstall';
 import { useRosterStore } from './hooks/useRosterStore';
 import { useTimetableStore } from './hooks/useTimetableStore';
+import {
+  ActiveTab,
+  AppUiSnapshot,
+  closeTopmostOverlay,
+  createGuardHistoryState,
+  createScreenHistoryState,
+  DEFAULT_TAB,
+  DEFAULT_UI_SNAPSHOT,
+  getCurrentBaseUrl,
+  hasOpenOverlay,
+  isAppleStandalonePlatform,
+  isPageReload,
+  isSameAppSnapshot,
+  isValidTab,
+  readAppHistoryState,
+  SHOW_STATION_CODES_TAB,
+  TAB_LABELS,
+} from './utils/appNavigation';
 import { ALL_DAYS, CrewJob, DayCode, DIVISIONS, DivisionId } from './types/schedule';
 import { formatDaysLabel } from './utils/crewboardParser';
 import {
@@ -58,29 +77,6 @@ import {
   VersionReloadProgress,
 } from './utils/versionReload';
 
-type ActiveTab =
-  | 'schedule'
-  | 'trains'
-  | 'overtime'
-  | 'roster'
-  | 'deadhead'
-  | 'stations'
-  | 'instructions'
-  | 'import';
-
-const SHOW_STATION_CODES_TAB = false;
-
-const TAB_LABELS: Record<ActiveTab, string> = {
-  schedule: 'Jobs',
-  trains: 'Trains',
-  overtime: 'Overtime',
-  roster: 'Roster',
-  deadhead: 'Deadhead',
-  stations: 'Station Codes',
-  instructions: 'Instructions',
-  import: 'Local Files',
-};
-
 const TAB_SCROLL_STORAGE_KEY = 'gs_rail_tab_scroll_v1';
 
 const DEFAULT_TAB_SCROLL_POSITIONS: Record<ActiveTab, number> = {
@@ -94,27 +90,17 @@ const DEFAULT_TAB_SCROLL_POSITIONS: Record<ActiveTab, number> = {
   import: 0,
 };
 
-function isValidTab(value: unknown): value is ActiveTab {
-  return (
-    value === 'schedule' ||
-    value === 'trains' ||
-    value === 'overtime' ||
-    value === 'roster' ||
-    value === 'deadhead' ||
-    value === 'stations' ||
-    value === 'instructions' ||
-    value === 'import'
-  );
-}
-
 function loadInitialTabScrollState(): {
   activeTab: ActiveTab;
   positions: Record<ActiveTab, number>;
 } {
+  if (!isPageReload()) {
+    return { activeTab: DEFAULT_TAB, positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
+  }
   try {
     const raw = sessionStorage.getItem(TAB_SCROLL_STORAGE_KEY);
     if (!raw) {
-      return { activeTab: 'schedule', positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
+      return { activeTab: DEFAULT_TAB, positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
     }
     const parsed = JSON.parse(raw) as {
       activeTab?: unknown;
@@ -125,7 +111,7 @@ function loadInitialTabScrollState(): {
         ? 'instructions'
         : isValidTab(parsed.activeTab) && (SHOW_STATION_CODES_TAB || parsed.activeTab !== 'stations')
           ? parsed.activeTab
-          : 'schedule';
+          : DEFAULT_TAB;
     const positions: Record<ActiveTab, number> = { ...DEFAULT_TAB_SCROLL_POSITIONS };
     if (parsed.positions && typeof parsed.positions === 'object') {
       (Object.keys(DEFAULT_TAB_SCROLL_POSITIONS) as ActiveTab[]).forEach((tab) => {
@@ -137,7 +123,7 @@ function loadInitialTabScrollState(): {
     }
     return { activeTab, positions };
   } catch {
-    return { activeTab: 'schedule', positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
+    return { activeTab: DEFAULT_TAB, positions: { ...DEFAULT_TAB_SCROLL_POSITIONS } };
   }
 }
 
@@ -217,6 +203,7 @@ export default function App() {
 
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [colorModalOpen, setColorModalOpen] = useState(false);
   const [versionReloadProgress, setVersionReloadProgress] =
     useState<VersionReloadProgress | null>(null);
   const [versionReloadNotice, setVersionReloadNotice] = useState<string | null>(null);
@@ -225,19 +212,235 @@ export default function App() {
   const versionReloadEpochRef = useRef(0);
   const mobileNavRef = useRef<HTMLDivElement>(null);
 
+  const scrollPositionsRef = useRef<Record<ActiveTab, number>>(initialTabState.positions);
+  const isRestoringScrollRef = useRef(false);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
+
+  const uiSnapshotRef = useRef<AppUiSnapshot>({
+    tab: initialTabState.activeTab,
+    detailJobId: null,
+    changelogOpen: false,
+    sidebarOpen: false,
+    colorModalOpen: false,
+  });
+  uiSnapshotRef.current = {
+    tab: activeTab,
+    detailJobId,
+    changelogOpen,
+    sidebarOpen,
+    colorModalOpen,
+  };
+
+  const historySeqRef = useRef(1);
+  const standaloneGuardArmedRef = useRef(false);
+  const popSkipCountRef = useRef(0);
+
+  const armStandaloneHistoryGuard = useCallback((snapshot: AppUiSnapshot) => {
+    if (typeof window === 'undefined' || !window.history) return;
+    const url = getCurrentBaseUrl();
+    const guardSeq = historySeqRef.current++;
+    const screenSeq = historySeqRef.current++;
+    window.history.replaceState(createGuardHistoryState(guardSeq), '', url);
+    window.history.pushState(createScreenHistoryState(snapshot, screenSeq), '', url);
+    standaloneGuardArmedRef.current = true;
+  }, []);
+
+  const pushUiSnapshot = useCallback(
+    (nextSnapshot: AppUiSnapshot) => {
+      if (isSameAppSnapshot(nextSnapshot, uiSnapshotRef.current)) return;
+      uiSnapshotRef.current = nextSnapshot;
+      if (typeof window === 'undefined' || !window.history) return;
+      if (
+        !standaloneGuardArmedRef.current &&
+        (detectStandalone() || window.history.length <= 1)
+      ) {
+        const currentBeforePush = readAppHistoryState(window.history.state)?.snapshot ?? {
+          ...DEFAULT_UI_SNAPSHOT,
+        };
+        armStandaloneHistoryGuard(currentBeforePush);
+      }
+      const seq = historySeqRef.current++;
+      window.history.pushState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+    },
+    [armStandaloneHistoryGuard]
+  );
+
+  const replaceUiSnapshot = useCallback((nextSnapshot: AppUiSnapshot) => {
+    uiSnapshotRef.current = nextSnapshot;
+    if (typeof window === 'undefined' || !window.history) return;
+    const seq = historySeqRef.current++;
+    window.history.replaceState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+  }, []);
+
+  const applySnapshotFromHistory = useCallback((nextSnapshot: AppUiSnapshot) => {
+    scrollPositionsRef.current[activeTabRef.current] = getWindowScrollY();
+    persistTabScrollState(nextSnapshot.tab, scrollPositionsRef.current);
+    uiSnapshotRef.current = nextSnapshot;
+    setVisitedTabs((prev) => (prev[nextSnapshot.tab] ? prev : { ...prev, [nextSnapshot.tab]: true }));
+    setActiveTab(nextSnapshot.tab);
+    setDetailJobId(nextSnapshot.detailJobId);
+    setChangelogOpen(nextSnapshot.changelogOpen);
+    setSidebarOpen(nextSnapshot.sidebarOpen);
+    setColorModalOpen(nextSnapshot.colorModalOpen);
+  }, []);
+
+  const openSidebar = useCallback(() => {
+    setSidebarOpen(true);
+    if (!uiSnapshotRef.current.sidebarOpen) {
+      pushUiSnapshot({ ...uiSnapshotRef.current, sidebarOpen: true });
+    }
+  }, [pushUiSnapshot]);
+
+  const closeSidebar = useCallback(() => {
+    setSidebarOpen(false);
+    if (uiSnapshotRef.current.sidebarOpen) {
+      replaceUiSnapshot({ ...uiSnapshotRef.current, sidebarOpen: false });
+    }
+  }, [replaceUiSnapshot]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history) return;
+
+    const existing = readAppHistoryState(window.history.state);
+    const isStandalone = detectStandalone();
+    const isAppleStandalone = isAppleStandalonePlatform();
+
+    if (existing) {
+      historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
+      if (existing.kind === 'guard') {
+        const target = { ...DEFAULT_UI_SNAPSHOT, tab: activeTabRef.current };
+        window.history.pushState(
+          createScreenHistoryState(target, historySeqRef.current++),
+          '',
+          getCurrentBaseUrl()
+        );
+        uiSnapshotRef.current = target;
+        standaloneGuardArmedRef.current = true;
+      } else {
+        uiSnapshotRef.current = existing.snapshot;
+        if (isStandalone) {
+          standaloneGuardArmedRef.current = true;
+        }
+      }
+    } else if (isAppleStandalone) {
+      armStandaloneHistoryGuard(uiSnapshotRef.current);
+    } else {
+      window.history.replaceState(
+        createScreenHistoryState(uiSnapshotRef.current, historySeqRef.current++),
+        '',
+        getCurrentBaseUrl()
+      );
+    }
+
+    const handleFirstGesture = () => {
+      if (standaloneGuardArmedRef.current) return;
+      if (detectStandalone() || window.history.length <= 1) {
+        armStandaloneHistoryGuard(uiSnapshotRef.current);
+      }
+    };
+
+    const needsGestureGuard = !standaloneGuardArmedRef.current && (isStandalone || window.history.length <= 1);
+    if (needsGestureGuard) {
+      window.addEventListener('pointerdown', handleFirstGesture, { capture: true, passive: true });
+      window.addEventListener('keydown', handleFirstGesture, { capture: true, passive: true });
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      const incoming = readAppHistoryState(event.state);
+      const isInstalledOrRootOnly = detectStandalone() || window.history.length <= 1;
+
+      if (!incoming) {
+        popSkipCountRef.current = 0;
+        if (isInstalledOrRootOnly) {
+          const fallback = hasOpenOverlay(uiSnapshotRef.current)
+            ? closeTopmostOverlay(uiSnapshotRef.current)
+            : { ...DEFAULT_UI_SNAPSHOT };
+          applySnapshotFromHistory(fallback);
+          armStandaloneHistoryGuard(fallback);
+        }
+        return;
+      }
+
+      if (incoming.kind === 'guard') {
+        popSkipCountRef.current = 0;
+        const target = hasOpenOverlay(uiSnapshotRef.current)
+          ? closeTopmostOverlay(uiSnapshotRef.current)
+          : { ...DEFAULT_UI_SNAPSHOT };
+        applySnapshotFromHistory(target);
+        if (isInstalledOrRootOnly) {
+          window.history.pushState(
+            createScreenHistoryState(target, historySeqRef.current++),
+            '',
+            getCurrentBaseUrl()
+          );
+          standaloneGuardArmedRef.current = true;
+        }
+        return;
+      }
+
+      if (isSameAppSnapshot(incoming.snapshot, uiSnapshotRef.current)) {
+        if (popSkipCountRef.current < 20) {
+          popSkipCountRef.current += 1;
+          window.history.back();
+          return;
+        }
+        popSkipCountRef.current = 0;
+        return;
+      }
+
+      popSkipCountRef.current = 0;
+      applySnapshotFromHistory(incoming.snapshot);
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      const rootEl = document.getElementById('root');
+      if (!rootEl || rootEl.childElementCount === 0) {
+        window.location.reload();
+        return;
+      }
+      const state = readAppHistoryState(window.history.state);
+      const standalone = detectStandalone();
+      if (!state || state.kind === 'guard') {
+        applySnapshotFromHistory({ ...DEFAULT_UI_SNAPSHOT });
+        if (standalone) {
+          armStandaloneHistoryGuard({ ...DEFAULT_UI_SNAPSHOT });
+        }
+      } else {
+        applySnapshotFromHistory(state.snapshot);
+      }
+      if (!hasOpenOverlay(uiSnapshotRef.current) && document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('pageshow', handlePageShow);
+      if (needsGestureGuard) {
+        window.removeEventListener('pointerdown', handleFirstGesture, { capture: true });
+        window.removeEventListener('keydown', handleFirstGesture, { capture: true });
+      }
+    };
+  }, [applySnapshotFromHistory, armStandaloneHistoryGuard]);
+
   useEffect(() => {
     if (!sidebarOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSidebarOpen(false);
+      if (e.key === 'Escape') closeSidebar();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sidebarOpen]);
+  }, [sidebarOpen, closeSidebar]);
 
   useEffect(() => {
     const navEl = mobileNavRef.current;
@@ -428,35 +631,108 @@ export default function App() {
   const [overtimeViewState, setOvertimeViewState] = useState<OvertimeViewState>(
     DEFAULT_OVERTIME_VIEW_STATE
   );
-  const scrollPositionsRef = useRef<Record<ActiveTab, number>>(initialTabState.positions);
-  const isRestoringScrollRef = useRef(false);
-  const activeTabRef = useRef<ActiveTab>(activeTab);
-  activeTabRef.current = activeTab;
-
   const navigateToTab = useCallback(
-    (nextTab: ActiveTab, options?: { resetTargetScroll?: boolean }) => {
+    (
+      nextTab: ActiveTab,
+      options?: { resetTargetScroll?: boolean; closeDetailJob?: boolean }
+    ) => {
       scrollPositionsRef.current[activeTabRef.current] = getWindowScrollY();
       if (options?.resetTargetScroll) {
         scrollPositionsRef.current[nextTab] = 0;
       }
       persistTabScrollState(nextTab, scrollPositionsRef.current);
       setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
-      setActiveTab(nextTab);
+
+      const prevSnapshot = uiSnapshotRef.current;
+      const nextSnapshot: AppUiSnapshot = {
+        ...prevSnapshot,
+        tab: nextTab,
+        sidebarOpen: false,
+        detailJobId: options?.closeDetailJob ? null : prevSnapshot.detailJobId,
+      };
+
+      if (options?.closeDetailJob && prevSnapshot.detailJobId !== null) {
+        setDetailJobId(null);
+      }
+      if (prevSnapshot.sidebarOpen) {
+        setSidebarOpen(false);
+      }
+      if (prevSnapshot.tab !== nextTab) {
+        setActiveTab(nextTab);
+      }
+
+      if (isSameAppSnapshot(prevSnapshot, nextSnapshot)) {
+        return;
+      }
+
+      if (prevSnapshot.sidebarOpen && prevSnapshot.tab !== nextTab) {
+        replaceUiSnapshot(nextSnapshot);
+      } else if (prevSnapshot.tab !== nextTab) {
+        pushUiSnapshot(nextSnapshot);
+      } else {
+        replaceUiSnapshot(nextSnapshot);
+      }
     },
-    []
+    [pushUiSnapshot, replaceUiSnapshot]
   );
 
   const handleOpenImport = useCallback(() => {
     navigateToTab('import');
   }, [navigateToTab]);
 
-  const handleSelectJobDetail = useCallback((job: CrewJob) => {
-    setDetailJobId(job.id);
-  }, []);
+  const handleSelectJobDetail = useCallback(
+    (job: CrewJob) => {
+      setDetailJobId(job.id);
+      if (uiSnapshotRef.current.detailJobId !== job.id) {
+        pushUiSnapshot({ ...uiSnapshotRef.current, detailJobId: job.id });
+      }
+    },
+    [pushUiSnapshot]
+  );
 
   const handleCloseJobDetail = useCallback(() => {
     setDetailJobId(null);
-  }, []);
+    if (uiSnapshotRef.current.detailJobId !== null) {
+      replaceUiSnapshot({ ...uiSnapshotRef.current, detailJobId: null });
+    }
+  }, [replaceUiSnapshot]);
+
+  const handleOpenChangelog = useCallback(() => {
+    const prevSnapshot = uiSnapshotRef.current;
+    const nextSnapshot: AppUiSnapshot = {
+      ...prevSnapshot,
+      sidebarOpen: false,
+      changelogOpen: true,
+    };
+    if (prevSnapshot.sidebarOpen) {
+      setSidebarOpen(false);
+    }
+    setChangelogOpen(true);
+    if (prevSnapshot.sidebarOpen) {
+      replaceUiSnapshot(nextSnapshot);
+    } else if (!prevSnapshot.changelogOpen) {
+      pushUiSnapshot(nextSnapshot);
+    }
+  }, [pushUiSnapshot, replaceUiSnapshot]);
+
+  const handleCloseChangelog = useCallback(() => {
+    setChangelogOpen(false);
+    if (uiSnapshotRef.current.changelogOpen) {
+      replaceUiSnapshot({ ...uiSnapshotRef.current, changelogOpen: false });
+    }
+  }, [replaceUiSnapshot]);
+
+  const handleColorModalOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setColorModalOpen(nextOpen);
+      if (nextOpen && !uiSnapshotRef.current.colorModalOpen) {
+        pushUiSnapshot({ ...uiSnapshotRef.current, colorModalOpen: true });
+      } else if (!nextOpen && uiSnapshotRef.current.colorModalOpen) {
+        replaceUiSnapshot({ ...uiSnapshotRef.current, colorModalOpen: false });
+      }
+    },
+    [pushUiSnapshot, replaceUiSnapshot]
+  );
 
   const handleSelectMyJob = useCallback(
     (jobId: string, targetDivision?: DivisionId) => {
@@ -484,8 +760,7 @@ export default function App() {
       const targetDiv = targetJob?.division || 'hoboken';
       handleSelectDivision(targetDiv);
       store.setSelectedJobId(id, targetDiv);
-      setDetailJobId(null);
-      navigateToTab('schedule', { resetTargetScroll: true });
+      navigateToTab('schedule', { resetTargetScroll: true, closeDetailJob: true });
     },
     [store.pooledJobs, handleSelectDivision, store.setSelectedJobId, navigateToTab]
   );
@@ -502,8 +777,11 @@ export default function App() {
     rosterStore.clearRoster();
     void clearAllRawSourceFiles();
     setDetailJobId(null);
+    if (uiSnapshotRef.current.detailJobId !== null) {
+      replaceUiSnapshot({ ...uiSnapshotRef.current, detailJobId: null });
+    }
     setOvertimeViewState(DEFAULT_OVERTIME_VIEW_STATE);
-  }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster]);
+  }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster, replaceUiSnapshot]);
 
   const versionReloadContextRef = useRef({
     hasLoadedFiles: false,
@@ -663,8 +941,11 @@ export default function App() {
   useEffect(() => {
     if (detailJobId && !detailJob) {
       setDetailJobId(null);
+      if (uiSnapshotRef.current.detailJobId !== null) {
+        replaceUiSnapshot({ ...uiSnapshotRef.current, detailJobId: null });
+      }
     }
-  }, [detailJobId, detailJob]);
+  }, [detailJobId, detailJob, replaceUiSnapshot]);
 
   useEffect(() => {
     if (!store.isLoading && store.pooledJobs.length === 0) {
@@ -711,7 +992,7 @@ export default function App() {
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
+          onClick={closeSidebar}
         />
       )}
 
@@ -730,7 +1011,7 @@ export default function App() {
           </p>
           <button
             type="button"
-            onClick={() => setSidebarOpen(false)}
+            onClick={closeSidebar}
             aria-label="Close navigation"
             className="absolute right-2.5 top-2.5 rounded p-1 text-slate-400 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
           >
@@ -750,7 +1031,6 @@ export default function App() {
                   handleSelectDivision(targetDiv);
                   store.setSelectedJobId(store.pinnedMyJob.id, targetDiv);
                   navigateToTab('schedule', { resetTargetScroll: true });
-                  setSidebarOpen(false);
                 }}
                 className={`flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition-colors ${
                   activeTab === 'schedule' && store.activeJob?.id === store.pinnedMyJob.id
@@ -789,7 +1069,6 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   navigateToTab('schedule');
-                  setSidebarOpen(false);
                 }}
                 className="flex w-full items-center gap-2.5 rounded-md border border-dashed border-slate-200 px-3 py-2 text-left text-slate-500 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800/50"
               >
@@ -810,7 +1089,6 @@ export default function App() {
               type="button"
               onClick={() => {
                 navigateToTab('schedule');
-                setSidebarOpen(false);
               }}
               className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 activeTab === 'schedule'
@@ -826,7 +1104,6 @@ export default function App() {
               type="button"
               onClick={() => {
                 navigateToTab('trains');
-                setSidebarOpen(false);
               }}
               className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 activeTab === 'trains'
@@ -842,7 +1119,6 @@ export default function App() {
               type="button"
               onClick={() => {
                 navigateToTab('overtime');
-                setSidebarOpen(false);
               }}
               className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 activeTab === 'overtime'
@@ -858,7 +1134,6 @@ export default function App() {
               type="button"
               onClick={() => {
                 navigateToTab('roster');
-                setSidebarOpen(false);
               }}
               className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 activeTab === 'roster'
@@ -874,7 +1149,6 @@ export default function App() {
               type="button"
               onClick={() => {
                 navigateToTab('deadhead');
-                setSidebarOpen(false);
               }}
               className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                 activeTab === 'deadhead'
@@ -891,7 +1165,6 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   navigateToTab('stations');
-                  setSidebarOpen(false);
                 }}
                 className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'stations'
@@ -912,7 +1185,6 @@ export default function App() {
             type="button"
             onClick={() => {
               navigateToTab('instructions');
-              setSidebarOpen(false);
             }}
             className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
               activeTab === 'instructions'
@@ -928,7 +1200,6 @@ export default function App() {
             type="button"
             onClick={() => {
               navigateToTab('import');
-              setSidebarOpen(false);
             }}
             className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
               activeTab === 'import'
@@ -943,10 +1214,7 @@ export default function App() {
           <div className="pt-1.5 text-center">
             <button
               type="button"
-              onClick={() => {
-                setSidebarOpen(false);
-                setChangelogOpen(true);
-              }}
+              onClick={handleOpenChangelog}
               aria-haspopup="dialog"
               className="rounded px-2 py-0.5 font-mono text-[11px] text-slate-400 underline-offset-2 transition-colors hover:text-slate-700 hover:underline dark:text-slate-500 dark:hover:text-slate-300"
             >
@@ -967,7 +1235,7 @@ export default function App() {
             <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
               <button
                 type="button"
-                onClick={() => setSidebarOpen(true)}
+                onClick={openSidebar}
                 aria-label="Open navigation"
                 className="flex h-10 w-10 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 lg:hidden dark:text-slate-300 dark:hover:bg-slate-800"
               >
@@ -1004,6 +1272,8 @@ export default function App() {
                 darkMode={darkMode}
                 onChangePrefs={setThemeColorPrefs}
                 onChangeDarkMode={setDarkMode}
+                open={colorModalOpen}
+                onOpenChange={handleColorModalOpenChange}
               />
             </div>
           </div>
@@ -1212,7 +1482,6 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   navigateToTab(id);
-                  setSidebarOpen(false);
                 }}
                 aria-current={isActive ? 'page' : undefined}
                 className={`flex h-full min-h-[44px] min-w-[60px] flex-1 flex-col items-center justify-center gap-0.5 px-1 transition-colors ${
@@ -1231,7 +1500,7 @@ export default function App() {
         </div>
       </nav>
 
-      <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      <ChangelogModal open={changelogOpen} onClose={handleCloseChangelog} />
       <OfflineIndicator />
     </div>
   );
