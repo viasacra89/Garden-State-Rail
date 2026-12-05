@@ -9,6 +9,19 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.8',
+    changes: [
+      'Improved Bulletin PDF and Word parsing so non-abolished advertised jobs (including vacancies, re-advertisements, and hold downs such as DO-45 in Bulletin 49-2026T) are added to the job pool automatically without overwriting existing Crew Board assignments.',
+      'Improved division inference and Job Search ranking so newly added Bulletin jobs appear under the correct division and rank immediately when searching by symbol or job number.',
+    ],
+  },
+  {
+    version: '1.0.7',
+    changes: [
+      'Fixed an issue where automatic file reloading on a new app version could enter a continuous loop when multiple Crew Boards, Bulletins, or a Roster were loaded.',
+    ],
+  },
+  {
     version: '1.06a',
     changes: [
       'Enabled Background Tone switching in Light Mode (Slate, Soft Gray, Warm Stone, Sky Blue, Soft Sage, and High Contrast) across the page background, cards, sidebar, header, bottom bar, and browser theme color.',

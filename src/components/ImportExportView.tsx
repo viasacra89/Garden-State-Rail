@@ -176,6 +176,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     const changes = jobs.filter((j) => j.bulletinAction === 'ASSIGNMENT_CHANGE').length;
     const added = jobs.filter((j) => j.bulletinAction === 'NEW_ASSIGNMENT').length;
     const abolished = jobs.filter((j) => j.bulletinAction === 'ABOLISHED').length;
+    const advertised = jobs.filter((j) => j.bulletinAction === 'ADVERTISED').length;
     const parts: string[] = [];
     if (changes > 0) {
       parts.push(`${changes} ${changes === 1 ? 'Assignment Change' : 'Assignment Changes'}`);
@@ -185,6 +186,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     }
     if (abolished > 0) {
       parts.push(`${abolished} Abolished`);
+    }
+    if (advertised > 0) {
+      parts.push(`${advertised} Advertised`);
     }
     if (parts.length === 0) {
       parts.push(`${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}`);

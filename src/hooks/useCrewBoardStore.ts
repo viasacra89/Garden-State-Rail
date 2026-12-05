@@ -19,6 +19,7 @@ import {
   resolveBulletinEffectiveFromFilename,
 } from '../utils/bulletinNumber';
 import {
+  detectCrewBoardDivision,
   extractLeadingHosFromAssignment,
   formatDaysLabel,
   normalizeJobTerminal,
@@ -700,8 +701,9 @@ export function computeEffectivePooledJobs(
       const resolvedDivision: DivisionId = matchedExisting
         ? getJobSource(matchedExisting)
         : rawJob.division ||
-          bulletin.divisionHint ||
+          detectCrewBoardDivision({ jobs: [rawJob] }) ||
           inferDivisionFromTerminal(rawJob.terminal) ||
+          bulletin.divisionHint ||
           'hoboken';
 
       // Skip individual jobs from a Bulletin if a newer Crew Board for that division supersedes them
@@ -716,11 +718,16 @@ export function computeEffectivePooledJobs(
         if (!isJobInEffect) {
           continue;
         }
-        const explicitDiv = rawJob.division || bulletin.divisionHint || null;
+        const inferredDiv =
+          rawJob.division ||
+          detectCrewBoardDivision({ jobs: [rawJob] }) ||
+          inferDivisionFromTerminal(rawJob.terminal) ||
+          bulletin.divisionHint ||
+          null;
         for (const [existingId, existingJob] of Array.from(byId.entries())) {
           if (existingJob.symbol.trim().toUpperCase() !== targetSymbol) continue;
           if (targetRole && existingJob.role.trim().toUpperCase() !== targetRole) continue;
-          if (explicitDiv && getJobSource(existingJob) !== explicitDiv) continue;
+          if (inferredDiv && getJobSource(existingJob) !== inferredDiv) continue;
           byId.delete(existingId);
           const existingKey = makeSymbolRoleKey(existingJob.symbol, existingJob.role);
           if (idBySymbolRole.get(existingKey) === existingId) {
@@ -738,6 +745,11 @@ export function computeEffectivePooledJobs(
         '';
 
       if (matchedExisting) {
+        // Advertised Vacancy/Bid entries without an Assignment Change or New Assignment marker
+        // should not overwrite an existing Crew Board job in the pool.
+        if (rawJob.bulletinAction === 'ADVERTISED') {
+          continue;
+        }
         if (!isJobInEffect) {
           continue;
         }
@@ -1184,6 +1196,8 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   }
   // Single unified pooled database backing up to 2 files per division + layered Bulletins
   const [pooledDb, setPooledDb] = useState<PooledCrewBoardDatabase>(() => initialRef.current!.db);
+  const pooledDbRef = useRef<PooledCrewBoardDatabase>(pooledDb);
+  pooledDbRef.current = pooledDb;
   const [isLoading, setIsLoading] = useState<boolean>(() => initialRef.current!.needsAsyncLoad);
   const hasHydratedIdbRef = useRef(!initialRef.current.needsAsyncLoad);
   const skipInitialPersistRef = useRef(initialRef.current.wasAlreadyStamped);
@@ -1540,19 +1554,23 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
 
       mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
-      setPooledDb((prev) => ({
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        files: {
-          ...prev.files,
-          [source]: upsertDivisionFile(
-            prev.files[source],
-            entry,
-            MAX_CREWBOARD_FILES_PER_DIVISION,
-            options?.replaceFileId
-          ),
-        },
-      }));
+      setPooledDb((prev) => {
+        const next: PooledCrewBoardDatabase = {
+          ...prev,
+          schemaVersion: CREWBOARD_SCHEMA_VERSION,
+          files: {
+            ...prev.files,
+            [source]: upsertDivisionFile(
+              prev.files[source],
+              entry,
+              MAX_CREWBOARD_FILES_PER_DIVISION,
+              options?.replaceFileId
+            ),
+          },
+        };
+        pooledDbRef.current = next;
+        return next;
+      });
 
       if (tagged.length > 0) {
         setSelectedJobByDivision((prev) => ({
@@ -1597,9 +1615,10 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
       entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
       options?: { replaceBulletinId?: string }
     ): { outcome: MergeBulletinOutcome; bulletinId?: string } => {
+      const currentDb = pooledDbRef.current;
       const checkResult = applyBulletinMerge(
-        pooledDb.bulletins,
-        pooledDb.files,
+        currentDb.bulletins,
+        currentDb.files,
         entry,
         todayIso,
         options
@@ -1615,16 +1634,18 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         if (applied.outcome !== 'merged') {
           return prev;
         }
-        return {
+        const next: PooledCrewBoardDatabase = {
           ...prev,
           schemaVersion: CREWBOARD_SCHEMA_VERSION,
           bulletins: applied.bulletins,
         };
+        pooledDbRef.current = next;
+        return next;
       });
 
       return { outcome: 'merged', bulletinId: checkResult.bulletinId };
     },
-    [pooledDb.bulletins, pooledDb.files, todayIso]
+    [todayIso]
   );
 
   const removeBulletin = useCallback((bulletinId: string) => {

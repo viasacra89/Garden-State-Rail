@@ -102,13 +102,15 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const qCompact = q.replace(/[-–—_\s]+/g, '');
     return sortedRows.filter((item) => {
       if (divisionFilter !== 'ALL' && item.division !== divisionFilter) {
         return false;
       }
       if (!q) return true;
       const haystack = `${item.job.symbol} ${item.job.role} ${item.job.terminal} ${item.workingDaysLabel}`.toLowerCase();
-      return haystack.includes(q);
+      if (haystack.includes(q)) return true;
+      return qCompact.length > 0 && haystack.replace(/[-–—_\s]+/g, '').includes(qCompact);
     });
   }, [sortedRows, divisionFilter, search]);
 

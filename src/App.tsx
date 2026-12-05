@@ -53,6 +53,7 @@ import { clearAllRawSourceFiles } from './utils/rawFileStorage';
 import {
   checkNeedsVersionFileReload,
   CURRENT_APP_VERSION,
+  markCurrentAppBuildId,
   reloadAllFilesForNewVersion,
   VersionReloadProgress,
 } from './utils/versionReload';
@@ -491,6 +492,9 @@ export default function App() {
 
   const handleClearAllUploads = useCallback(() => {
     versionReloadEpochRef.current += 1;
+    versionReloadRunningRef.current = false;
+    versionReloadDoneRef.current = true;
+    markCurrentAppBuildId();
     setVersionReloadProgress(null);
     setVersionReloadNotice(null);
     store.clearAllSources();
@@ -501,19 +505,45 @@ export default function App() {
     setOvertimeViewState(DEFAULT_OVERTIME_VIEW_STATE);
   }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster]);
 
-  useEffect(() => {
-    if (store.isLoading || timetable.isLoading || rosterStore.isLoading) return;
-    if (versionReloadDoneRef.current || versionReloadRunningRef.current) return;
-
-    const hasLoadedFiles =
+  const versionReloadContextRef = useRef({
+    hasLoadedFiles: false,
+    importSourceJobs: store.importSourceJobs,
+    importTimetable: timetable.importTimetable,
+    mergeBulletin: store.mergeBulletin,
+    saveRoster: rosterStore.setRoster,
+    reprocessCrewBoardEntries: store.reprocessAllEntries,
+    reprocessTimetableEntries: timetable.reprocessAllEntries,
+  });
+  versionReloadContextRef.current = {
+    hasLoadedFiles:
       store.sources.hoboken.files.length > 0 ||
       store.sources.newark.files.length > 0 ||
       timetable.sources.hoboken.files.length > 0 ||
       timetable.sources.newark.files.length > 0 ||
       store.bulletins.length > 0 ||
-      Boolean(rosterStore.roster);
+      Boolean(rosterStore.roster),
+    importSourceJobs: store.importSourceJobs,
+    importTimetable: timetable.importTimetable,
+    mergeBulletin: store.mergeBulletin,
+    saveRoster: rosterStore.setRoster,
+    reprocessCrewBoardEntries: store.reprocessAllEntries,
+    reprocessTimetableEntries: timetable.reprocessAllEntries,
+  };
 
-    const versionCheck = checkNeedsVersionFileReload(hasLoadedFiles);
+  useEffect(() => {
+    return () => {
+      versionReloadEpochRef.current += 1;
+      versionReloadRunningRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (store.isLoading || timetable.isLoading || rosterStore.isLoading) return;
+    if (versionReloadDoneRef.current || versionReloadRunningRef.current) return;
+
+    const versionCheck = checkNeedsVersionFileReload(
+      versionReloadContextRef.current.hasLoadedFiles
+    );
     if (!versionCheck.needsReload) {
       versionReloadDoneRef.current = true;
       return;
@@ -521,56 +551,44 @@ export default function App() {
 
     versionReloadRunningRef.current = true;
     const startEpoch = versionReloadEpochRef.current;
-    let cancelled = false;
 
     void reloadAllFilesForNewVersion({
-      isAborted: () => cancelled || versionReloadEpochRef.current !== startEpoch,
-      importSourceJobs: store.importSourceJobs,
-      importTimetable: timetable.importTimetable,
-      mergeBulletin: store.mergeBulletin,
-      saveRoster: rosterStore.setRoster,
-      reprocessCrewBoardEntries: store.reprocessAllEntries,
-      reprocessTimetableEntries: timetable.reprocessAllEntries,
+      isAborted: () => versionReloadEpochRef.current !== startEpoch,
+      importSourceJobs: (...args) => versionReloadContextRef.current.importSourceJobs(...args),
+      importTimetable: (...args) => versionReloadContextRef.current.importTimetable(...args),
+      mergeBulletin: (...args) => versionReloadContextRef.current.mergeBulletin(...args),
+      saveRoster: (...args) => versionReloadContextRef.current.saveRoster(...args),
+      reprocessCrewBoardEntries: () =>
+        versionReloadContextRef.current.reprocessCrewBoardEntries(),
+      reprocessTimetableEntries: () =>
+        versionReloadContextRef.current.reprocessTimetableEntries(),
       onProgress: (progress) => {
-        if (!cancelled && versionReloadEpochRef.current === startEpoch) {
+        if (versionReloadEpochRef.current === startEpoch) {
           setVersionReloadProgress(progress);
         }
       },
-    }).then((result) => {
-      versionReloadRunningRef.current = false;
-      if (cancelled || versionReloadEpochRef.current !== startEpoch) return;
-      versionReloadDoneRef.current = true;
-      setVersionReloadProgress(null);
-      if (!result.aborted && result.reloadedCount > 0) {
-        setVersionReloadNotice(
-          `Updated to Version ${CURRENT_APP_VERSION} — reloaded ${result.reloadedCount} ${
-            result.reloadedCount === 1 ? 'file' : 'files'
-          }.`
-        );
-      }
-    });
-
-    return () => {
-      cancelled = true;
-      versionReloadRunningRef.current = false;
-    };
-  }, [
-    store.isLoading,
-    timetable.isLoading,
-    rosterStore.isLoading,
-    store.sources.hoboken.files.length,
-    store.sources.newark.files.length,
-    timetable.sources.hoboken.files.length,
-    timetable.sources.newark.files.length,
-    store.bulletins.length,
-    rosterStore.roster,
-    store.importSourceJobs,
-    timetable.importTimetable,
-    store.mergeBulletin,
-    rosterStore.setRoster,
-    store.reprocessAllEntries,
-    timetable.reprocessAllEntries,
-  ]);
+    })
+      .then((result) => {
+        versionReloadRunningRef.current = false;
+        if (versionReloadEpochRef.current !== startEpoch) return;
+        versionReloadDoneRef.current = true;
+        setVersionReloadProgress(null);
+        if (!result.aborted && result.reloadedCount > 0) {
+          setVersionReloadNotice(
+            `Updated to Version ${CURRENT_APP_VERSION} — reloaded ${result.reloadedCount} ${
+              result.reloadedCount === 1 ? 'file' : 'files'
+            }.`
+          );
+        }
+      })
+      .catch(() => {
+        versionReloadRunningRef.current = false;
+        if (versionReloadEpochRef.current !== startEpoch) return;
+        versionReloadDoneRef.current = true;
+        setVersionReloadProgress(null);
+        markCurrentAppBuildId();
+      });
+  }, [store.isLoading, timetable.isLoading, rosterStore.isLoading]);
 
   useEffect(() => {
     if (!versionReloadNotice) return;

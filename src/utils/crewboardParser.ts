@@ -498,6 +498,10 @@ export function parseDaysExpression(raw: string): DayCode[] {
     .replace(/The job listings.*/i, '')
     .replace(/\(.*?\)/g, ' ')
     .replace(/\bM\s*-\s*F\b/gi, 'MON-FRI')
+    .replace(
+      /\b(MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY)\.?\s+(?:THRU|THROUGH|TO)\s+(MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY)\.?\b/gi,
+      '$1-$2'
+    )
     .replace(/[\/,&]/g, ' ')
     .trim();
 

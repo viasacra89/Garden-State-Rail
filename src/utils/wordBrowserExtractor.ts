@@ -601,7 +601,30 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
       const line = row.rawText.trim();
       if (!line) return;
 
-      // Global headers / dividers / terminal headings / Bulletin marker lines always live at left margin
+      const normalizeWordSymCell = (val: string) =>
+        val
+          .replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-')
+          .replace(/\u00A0/g, ' ')
+          .trim()
+          .toUpperCase()
+          .replace(/^([A-Z]{2})\s*-\s*(\d{2,3})$/, '$1-$2');
+
+      const firstCellUpper = normalizeWordSymCell(row.cells[0] || '');
+      const secondCellUpper = normalizeWordSymCell(row.cells[1] || '');
+      const hasRowSymbolOrTime =
+        CREW_ROAD_SYM_RE.test(firstCellUpper) ||
+        CREW_EXTRA_SYM_RE.test(firstCellUpper) ||
+        CREW_YARD_SYM_RE.test(firstCellUpper) ||
+        CREW_ROAD_SYM_RE.test(secondCellUpper) ||
+        CREW_EXTRA_SYM_RE.test(secondCellUpper) ||
+        CREW_YARD_SYM_RE.test(secondCellUpper) ||
+        CREW_ROLE_RE.test(firstCellUpper) ||
+        CREW_INLINE_TIME_RE.test(line) ||
+        /\b(?:Y[A-Z]\s*-\s*\d{2,3}|UM\s*-\s*81|[A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\b/.test(
+          line.replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-')
+        );
+
+      // Global headers / dividers / terminal headings / standalone Bulletin marker lines always live at left margin
       if (
         /^TRAINMEN CREW BOARD/i.test(line) ||
         /^(HOBOKEN|NEWARK)\s+DIVISION$/i.test(line) ||
@@ -609,13 +632,14 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
         /^(SYMBOL\s+ON DUTY|SYM NO\.|EXTRA (YARD )?ASSIGNMENTS)/i.test(line) ||
         /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\*{0,3}$/i.test(line) ||
         /^[_=\-—–]{4,}$/.test(line) ||
-        /\bassignment\s+chang(?:e|ed|es)\b/i.test(line) ||
-        /\b(?:new|established|added)\s+(?:assignments?|jobs?|positions?)\b|\bassignment\s+(?:established|added)\b/i.test(
-          line
-        ) ||
-        /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?|abolish(?:ed|es|ing|ment|ments)?|annul(?:led|ment)|displace(?:d|ment)|prior\s+incumbent)\b/i.test(
-          line
-        ) ||
+        (!hasRowSymbolOrTime &&
+          (/\bassignment(?:\s*\(s\))?\s+chang(?:e|ed|es)\b/i.test(line) ||
+            /\b(?:new|newly|re-?established|established|added)\s+(?:assignments?|jobs?|positions?|runs?)\b|\b(?:assignments?|jobs?|positions?)\s+(?:re-?established|established|added)\b/i.test(
+              line
+            ) ||
+            /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|advertis(?:ed|ement)|awards?|abolish(?:ed|es|ing|ment|ments)?|annul(?:led|ment)|displace(?:d|ment)|cancel(?:led|lation)?|prior\s+incumbent|hold\s*downs?)\b/i.test(
+              line
+            ))) ||
         Boolean(matchTerminalHeading(line))
       ) {
         items.push({ x: 40, y, str: line });
@@ -623,12 +647,7 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
       }
 
       // Standalone FRA HOS and ** special notes (ONLY when NOT combined on the same line as a symbol/role/schedule time)
-      const firstCellUpper = (row.cells[0] || '').trim().toUpperCase();
-      const hasScheduleOrIdentity =
-        CREW_ROAD_SYM_RE.test(firstCellUpper) ||
-        CREW_EXTRA_SYM_RE.test(firstCellUpper) ||
-        CREW_ROLE_RE.test(firstCellUpper) ||
-        CREW_INLINE_TIME_RE.test(line);
+      const hasScheduleOrIdentity = hasRowSymbolOrTime;
 
       if (
         (!hasScheduleOrIdentity && /FRA\s*-?\s*H\.?O\.?S/i.test(line)) ||
@@ -643,18 +662,67 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
 
       // Table or tab-separated multi-cell rows
       if (row.isTableRow && row.cells.length >= 2) {
-        const cells = row.cells.map((c) => c.trim());
+        let cells = row.cells.map((c) => c.replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-').trim());
+
+        // Handle leading index/bullet/tag cell before a Symbol cell (e.g. ["1.", "DO-45", "CO", ...])
+        if (
+          cells.length >= 3 &&
+          !CREW_ROAD_SYM_RE.test(normalizeWordSymCell(cells[0])) &&
+          !CREW_EXTRA_SYM_RE.test(normalizeWordSymCell(cells[0])) &&
+          !CREW_YARD_SYM_RE.test(normalizeWordSymCell(cells[0])) &&
+          !CREW_ROLE_RE.test(cells[0].toUpperCase()) &&
+          (CREW_ROAD_SYM_RE.test(normalizeWordSymCell(cells[1])) ||
+            CREW_EXTRA_SYM_RE.test(normalizeWordSymCell(cells[1])) ||
+            CREW_YARD_SYM_RE.test(normalizeWordSymCell(cells[1]))) &&
+          /^(?:[*•\-]|#?\d{1,3}[.):]?|NEW|CHG|ADD|REV|BID|ITEM)$/i.test(cells[0])
+        ) {
+          cells = cells.slice(1);
+        }
 
         // Handle combined "DO-01 CO" in cell 0 by splitting symbol onto y+6 and role onto y
         if (cells[0]) {
-          const symRole = cells[0].match(/^([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\s+(CO|AC|TC|COND)$/i);
+          const normCell0 = normalizeWordSymCell(cells[0]);
+          const symRole = normCell0.match(/^([A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\s+(CO|AC|TC|COND)$/i);
           if (symRole) {
-            items.push({ x: 40, y: y + 6, str: symRole[1].toUpperCase() });
+            items.push({ x: 40, y: y + 6, str: symRole[1].replace(/\s+/g, '').toUpperCase() });
             cells[0] = symRole[2].toUpperCase();
             insideJob = true;
-          } else if (CREW_ROAD_SYM_RE.test(cells[0].toUpperCase()) || CREW_EXTRA_SYM_RE.test(cells[0].toUpperCase())) {
-            cells[0] = cells[0].toUpperCase();
+          } else if (
+            CREW_ROAD_SYM_RE.test(normCell0) ||
+            CREW_EXTRA_SYM_RE.test(normCell0) ||
+            CREW_YARD_SYM_RE.test(normCell0)
+          ) {
+            cells[0] = normCell0;
             insideJob = true;
+          }
+        }
+
+        // Handle separate [Symbol | Role | ...] columns when Role is in cells[1]
+        if (
+          cells.length >= 3 &&
+          (CREW_ROAD_SYM_RE.test(cells[0]) ||
+            CREW_EXTRA_SYM_RE.test(cells[0]) ||
+            CREW_YARD_SYM_RE.test(cells[0])) &&
+          CREW_ROLE_RE.test(cells[1].toUpperCase())
+        ) {
+          items.push({ x: 40, y: y + 6, str: cells[0] });
+          cells = [cells[1].toUpperCase(), ...cells.slice(2)];
+          insideJob = true;
+        }
+
+        // Extract trailing standalone Bulletin marker/reason cell if present after Assignment
+        let trailingReasonCell = '';
+        if (cells.length >= 5) {
+          const lastCell = cells[cells.length - 1];
+          if (
+            lastCell &&
+            !CREW_INLINE_TIME_RE.test(lastCell) &&
+            /\b(?:assignment(?:\s*\(s\))?\s+chang(?:e|ed|es)|(?:new|re-?established|established|added)\s+(?:assignments?|jobs?|positions?)|abolish(?:ed|es|ing|ment|ments)?|regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?)\b/i.test(
+              lastCell
+            )
+          ) {
+            trailingReasonCell = lastCell;
+            cells = cells.slice(0, -1);
           }
         }
 
@@ -677,7 +745,14 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
               items.push({ x: colPositions5[4], y, str: cleaned.assignment });
             }
           }
+          if (trailingReasonCell) {
+            items.push({ x: 40, y: y - 6, str: trailingReasonCell });
+          }
           return;
+        }
+
+        if (trailingReasonCell) {
+          items.push({ x: 40, y: y - 6, str: trailingReasonCell });
         }
 
         // Adaptive column placement for 2–4 column table rows (or Yard/Extra tables)

@@ -250,7 +250,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       const isSymbolPrefix =
         symCompact.startsWith(qCompact) ||
         (qCompact === qFlex && symFlex.startsWith(qFlex));
-      const rank = isExactSymbol ? 0 : isSymbolPrefix ? 1 : 2;
+      const isSymbolContains =
+        matchesField(symCompact, symFlex, qCompact, qFlex) ||
+        matchesField(symRoleCompact, symRoleFlex, qCompact, qFlex);
+      const rank = isExactSymbol ? 0 : isSymbolPrefix ? 1 : isSymbolContains ? 2 : 3;
       const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
       const divRank = jobDiv === activeDivision ? 0 : 1;
 
