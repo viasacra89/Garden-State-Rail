@@ -91,6 +91,19 @@ if (import.meta.env.PROD) {
     });
   }
 
+  if (typeof window !== 'undefined') {
+    window.addEventListener('vite:preloadError', () => {
+      try {
+        const lastReloadAt = Number(sessionStorage.getItem('gs_rail_preload_reload_at') || '0');
+        if (Date.now() - lastReloadAt < 8000) return;
+        sessionStorage.setItem('gs_rail_preload_reload_at', String(Date.now()));
+      } catch {
+        // ignore
+      }
+      window.location.reload();
+    });
+  }
+
   registerSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
@@ -122,6 +135,7 @@ if (import.meta.env.PROD) {
 }
 
 void startupPreloadReady.finally(() => {
+  (window as Window & { __GS_RAIL_MOUNTED__?: boolean }).__GS_RAIL_MOUNTED__ = true;
   createRoot(document.getElementById('root')!).render(
     <RootErrorBoundary>
       <App />

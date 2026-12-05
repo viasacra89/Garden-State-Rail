@@ -12,9 +12,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="GS Rail" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-    <link rel="icon" type="image/png" sizes="192x192" href="./pwa-192x192.png" />
-    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="%BASE_URL%pwa-192x192.png" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%icon.svg" />
     <title>Garden State Rail</title>
     <meta
       name="description"
@@ -27,6 +27,177 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        var RECOVERY_KEY = 'gs_rail_boot_recover_at';
+        var FALLBACK_TIMEOUT_MS = 5000;
+        window.__GS_RAIL_MOUNTED__ = false;
+
+        function clearSwAndCaches() {
+          var jobs = [];
+          try {
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              jobs.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(
+                    regs.map(function (reg) {
+                      return reg.unregister();
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          try {
+            if (typeof caches !== 'undefined' && caches.keys) {
+              jobs.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys.map(function (k) {
+                      return caches.delete(k);
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          return Promise.all(jobs).catch(function () {});
+        }
+
+        function renderFallbackNow(reason) {
+          var root = document.getElementById('root');
+          if (!root || window.__GS_RAIL_MOUNTED__ || root.children.length > 0) return;
+
+          var isDark = false;
+          try {
+            isDark = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          } catch (e) {}
+
+          var wrap = document.createElement('div');
+          wrap.setAttribute(
+            'style',
+            'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:' +
+              (isDark ? '#020617' : '#f8fafc') +
+              ';color:' +
+              (isDark ? '#f1f5f9' : '#0f172a')
+          );
+
+          var card = document.createElement('div');
+          card.setAttribute(
+            'style',
+            'max-width:420px;width:100%;background:' +
+              (isDark ? '#0f172a' : '#ffffff') +
+              ';border:1px solid ' +
+              (isDark ? '#1e293b' : '#e2e8f0') +
+              ';border-radius:10px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.08)'
+          );
+
+          var title = document.createElement('h1');
+          title.setAttribute('style', 'margin:0 0 8px;font-size:16px;font-weight:600');
+          title.textContent = 'Garden State Rail failed to load';
+
+          var msg = document.createElement('p');
+          msg.setAttribute(
+            'style',
+            'margin:0 0 16px;font-size:13px;color:' +
+              (isDark ? '#94a3b8' : '#475569') +
+              ';line-height:1.5;word-break:break-word'
+          );
+          msg.textContent =
+            reason || 'A cached app update or script failed to load. Clear the app cache and reload.';
+
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute(
+            'style',
+            'background:#2563eb;color:#fff;border:0;border-radius:6px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer'
+          );
+          btn.textContent = 'Clear Cache & Reload';
+          btn.addEventListener('click', function () {
+            try {
+              sessionStorage.removeItem(RECOVERY_KEY);
+            } catch (e) {}
+            clearSwAndCaches().then(function () {
+              window.location.reload();
+            });
+          });
+
+          card.appendChild(title);
+          card.appendChild(msg);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+        }
+
+        function showFallbackUi(reason) {
+          if (document.getElementById('root')) {
+            renderFallbackNow(reason);
+          } else {
+            document.addEventListener(
+              'DOMContentLoaded',
+              function () {
+                renderFallbackNow(reason);
+              },
+              { once: true }
+            );
+          }
+        }
+
+        function attemptAutoRecovery(reason) {
+          if (window.__GS_RAIL_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (root && root.children.length > 0) return;
+          var now = Date.now();
+          var lastAttempt = 0;
+          try {
+            lastAttempt = Number(sessionStorage.getItem(RECOVERY_KEY) || '0');
+          } catch (e) {}
+          if (lastAttempt && now - lastAttempt < 15000) {
+            showFallbackUi(reason);
+            return;
+          }
+          try {
+            sessionStorage.setItem(RECOVERY_KEY, String(now));
+          } catch (e) {}
+          clearSwAndCaches().then(function () {
+            window.location.reload();
+          });
+        }
+
+        window.addEventListener(
+          'error',
+          function (ev) {
+            if (window.__GS_RAIL_MOUNTED__) return;
+            var target = ev && ev.target;
+            if (target && target.tagName === 'SCRIPT') {
+              attemptAutoRecovery('A script bundle failed to load (' + (target.src || 'unknown') + ').');
+              return;
+            }
+            if (ev && ev.error && ev.error.message) {
+              attemptAutoRecovery(ev.error.message);
+            }
+          },
+          true
+        );
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__GS_RAIL_MOUNTED__) return;
+          var msg = ev && ev.reason && ev.reason.message ? String(ev.reason.message) : '';
+          if (msg && msg.toLowerCase().indexOf('websocket') === -1) {
+            attemptAutoRecovery(msg);
+          }
+        });
+
+        setTimeout(function () {
+          if (!window.__GS_RAIL_MOUNTED__) {
+            var root = document.getElementById('root');
+            if (!root || root.children.length === 0) {
+              attemptAutoRecovery('The application did not finish starting.');
+            }
+          }
+        }, FALLBACK_TIMEOUT_MS);
+      })();
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
     <div id="root"></div>

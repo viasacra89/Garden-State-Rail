@@ -57,7 +57,9 @@ function computeAppVersionAndBuildId(): {version: string; buildId: string} {
 }
 
 export default defineConfig(({command}) => {
-  const base = process.env.VITE_BASE_PATH || (command === 'build' ? './' : '/');
+  const rawBase = process.env.VITE_BASE_PATH || (command === 'build' ? './' : '/');
+  const trimmedBase = rawBase.replace(/\/+$/, '');
+  const base = trimmedBase ? `${trimmedBase}/` : '/';
   const {version: appVersion, buildId: appBuildId} = computeAppVersionAndBuildId();
 
   return {
@@ -118,10 +120,7 @@ export default defineConfig(({command}) => {
           runtimeCaching: [
             {
               urlPattern: ({sameOrigin, request}) =>
-                sameOrigin &&
-                ['script', 'worker', 'style', 'image', 'font', 'manifest'].includes(
-                  request.destination
-                ),
+                sameOrigin && ['image', 'font'].includes(request.destination),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'gs-rail-static-assets',
