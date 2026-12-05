@@ -48,7 +48,7 @@ export interface HolidayRule {
   assignment: string;   // e.g. "8908-8921"
 }
 
-export type BulletinActionType = 'ASSIGNMENT_CHANGE' | 'NEW_ASSIGNMENT';
+export type BulletinActionType = 'ASSIGNMENT_CHANGE' | 'NEW_ASSIGNMENT' | 'ABOLISHED';
 
 export interface CrewJob {
   id: string;

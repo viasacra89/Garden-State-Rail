@@ -610,8 +610,10 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
         /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\*{0,3}$/i.test(line) ||
         /^[_=\-—–]{4,}$/.test(line) ||
         /\bassignment\s+chang(?:e|ed|es)\b/i.test(line) ||
-        /\bnew\s+assignments?\b/i.test(line) ||
-        /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?|abolish(?:ed|ment)|annul(?:led|ment)|displace(?:d|ment)|prior\s+incumbent)\b/i.test(
+        /\b(?:new|established|added)\s+(?:assignments?|jobs?|positions?)\b|\bassignment\s+(?:established|added)\b/i.test(
+          line
+        ) ||
+        /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?|abolish(?:ed|es|ing|ment|ments)?|annul(?:led|ment)|displace(?:d|ment)|prior\s+incumbent)\b/i.test(
           line
         ) ||
         Boolean(matchTerminalHeading(line))
@@ -694,6 +696,8 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
             items.push({ x: 40, y, str: up });
             placed.add(0);
             if (CREW_ROAD_SYM_RE.test(up) || CREW_EXTRA_SYM_RE.test(up)) insideJob = true;
+          } else if (c === 1 && placed.has(0) && !placed.has(1) && CREW_ROLE_RE.test(up)) {
+            items.push({ x: 80, y, str: up });
           } else if (CREW_TIME_RE.test(val) && !placed.has(1)) {
             items.push({ x: 120, y, str: val });
             placed.add(1);

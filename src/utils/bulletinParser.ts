@@ -38,6 +38,7 @@ export interface BulletinParseResult {
   jobs: CrewJob[];
   assignmentChangeCount: number;
   newAssignmentCount: number;
+  abolishedCount: number;
   skippedCount: number;
   effectiveDate: string;
   division: string;
@@ -53,7 +54,9 @@ const INLINE_TIME_RE = /\b\d{1,2}\s*:\s*\d{2}\s*(?:A\.?M\.?|P\.?M\.?)\b/i;
 const HOS_RE = /^\([0-9A-Za-z]+\)$/;
 
 const ASSIGNMENT_CHANGE_RE = /\bassignment\s+chang(?:e|ed|es)\b/i;
-const NEW_ASSIGNMENT_RE = /\bnew\s+assignments?\b/i;
+const NEW_ASSIGNMENT_RE =
+  /\b(?:new|established|added)\s+(?:assignments?|jobs?|positions?)\b|\bassignment\s+(?:established|added)\b/i;
+const ABOLISHED_RE = /\babolish(?:ed|es|ing|ment|ments)?\b/i;
 
 function extractInlineFraHos(line: string): {
   hasFra: boolean;
@@ -72,9 +75,9 @@ function extractInlineFraHos(line: string): {
   return { hasFra: true, fraText, hosTag, withoutFra };
 }
 
-// Non-change Bulletin section/reason headers that terminate a prior Assignment Change / New Assignment section
+// Non-change Bulletin section/reason headers that terminate a prior Assignment Change / New Assignment / Abolished section
 const NON_CHANGE_SECTION_RE =
-  /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?|abolish(?:ed|ment)|annul(?:led|ment)|displace(?:d|ment)|hold\s*down|prior\s+incumbent|bid\s+sheet|general\s+notice)\b/i;
+  /\b(?:regular\s+vacanc(?:y|ies)|temporary\s+vacanc(?:y|ies)|vacanc(?:y|ies)|open\s+for\s+bid|re-?advertis(?:ed|ement)|awards?|annul(?:led|ment)|displace(?:d|ment)|hold\s*down|prior\s+incumbent|bid\s+sheet|general\s+notice)\b/i;
 
 /**
  * Extracts a calendar effective date from a single Bulletin marker line
@@ -105,6 +108,8 @@ export function parseBulletinMarkerLine(line: string): BulletinLineMarker | null
     action = 'ASSIGNMENT_CHANGE';
   } else if (NEW_ASSIGNMENT_RE.test(line)) {
     action = 'NEW_ASSIGNMENT';
+  } else if (ABOLISHED_RE.test(line) && !/^\*{1,2}(?!\*)/.test(line.trim())) {
+    action = 'ABOLISHED';
   }
   if (!action) return null;
 
@@ -119,7 +124,13 @@ export function parseBulletinMarkerLine(line: string): BulletinLineMarker | null
 
 function isNonChangeSectionLine(line: string): boolean {
   if (!line) return false;
-  if (ASSIGNMENT_CHANGE_RE.test(line) || NEW_ASSIGNMENT_RE.test(line)) return false;
+  if (
+    ASSIGNMENT_CHANGE_RE.test(line) ||
+    NEW_ASSIGNMENT_RE.test(line) ||
+    (ABOLISHED_RE.test(line) && !/^\*{1,2}(?!\*)/.test(line.trim()))
+  ) {
+    return false;
+  }
   return NON_CHANGE_SECTION_RE.test(line);
 }
 
@@ -190,6 +201,39 @@ function detectSymbolFromLeft(leftText: string): { symbol: string; category: Job
   const compact = clean.replace(/\s+/g, '');
   if (EXTRA_SYMBOL_RE.test(compact)) return { symbol: compact, category: 'EXTRA' };
   return null;
+}
+
+function extractInlineAbolishedJobs(
+  line: string,
+  currentTerminal: string,
+  pageNumber: number
+): CrewJob[] {
+  const results: CrewJob[] = [];
+  const symRe = /\b(Y[A-Z]-\d{2,3}|UM-81|[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)(?:[\s\-–/|(]+(CO|AC|TC|COND)\b)?/g;
+  let match: RegExpExecArray | null;
+  while ((match = symRe.exec(line)) !== null) {
+    const rawSymbol = match[1];
+    const hit = detectSymbolFromLeft(rawSymbol);
+    if (!hit) continue;
+    const rawRole = match[2] ? match[2].toUpperCase() : '';
+    const role = rawRole === 'COND' ? 'CO' : rawRole;
+    results.push({
+      id: '',
+      symbol: hit.symbol,
+      role,
+      terminal: inferTerminalFromSymbol(hit.symbol, currentTerminal, hit.category),
+      category: hit.category,
+      regularSchedules: [],
+      reliefDaysLabel: '',
+      reliefDays: [],
+      holidaySchedules: [],
+      fraHosType: '',
+      notes: [],
+      effectiveDate: '',
+      sourcePage: pageNumber,
+    });
+  }
+  return results;
 }
 
 interface ParsedBulletinJob {
@@ -280,12 +324,16 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
   let inNonChangeSection = false;
   let currentJob: CrewJob | null = null;
   let currentJobMarker: BulletinLineMarker | null = null;
+  let currentJobHasExplicitRole = false;
   let currentJobInNonChangeSection = false;
   let lastTarget: { type: 'regular' | 'holiday'; index: number } | null = null;
   let inReliefContinuation = false;
 
   const finalizeJob = () => {
     if (!currentJob) return;
+    if (currentJobMarker?.action === 'ABOLISHED' && !currentJobHasExplicitRole) {
+      currentJob.role = '';
+    }
     if (currentJob.reliefDaysLabel.includes('The job listings')) {
       currentJob.reliefDaysLabel = currentJob.reliefDaysLabel
         .replace(/The job listings.*/i, '')
@@ -342,6 +390,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     });
     currentJob = null;
     currentJobMarker = null;
+    currentJobHasExplicitRole = false;
     currentJobInNonChangeSection = false;
     lastTarget = null;
     inReliefContinuation = false;
@@ -390,8 +439,21 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       continue;
     }
 
-    // Handle standalone "Assignment Change" / "New Assignment" line (no job symbol on this same line)
+    // Handle standalone "Assignment Change" / "New Assignment" / "Abolished" line (no leading job symbol)
     if (r.marker && !r.symbolHit) {
+      if (r.marker.action === 'ABOLISHED') {
+        const inlineAbolished = extractInlineAbolishedJobs(fullLine, currentTerminal, r.pageNumber);
+        if (inlineAbolished.length > 0) {
+          finalizeJob();
+          activeSectionMarker = r.marker;
+          inNonChangeSection = false;
+          for (const abJob of inlineAbolished) {
+            parsedEntries.push({ job: abJob, marker: r.marker });
+          }
+          continue;
+        }
+      }
+
       // Decide whether this marker attaches to the currently open job OR starts a section for upcoming job(s)
       const nextRow = flatRows[idx + 1];
       const nextIsDivider = Boolean(nextRow?.isDivider);
@@ -438,7 +500,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       continue;
     }
 
-    // Handle non-change Bulletin section/reason lines (e.g. "Vacancy", "Awards", "Open for Bid", "Abolished")
+    // Handle non-change Bulletin section/reason lines (e.g. "Vacancy", "Awards", "Open for Bid")
     if (r.isNonChange && !r.symbolHit) {
       if (
         currentJob &&
@@ -450,7 +512,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         // Per-job non-change reason line (e.g. "Vacancy - Prior Incumbent...")
         lastTarget = null;
       } else {
-        // Section header switching away from Assignment Change / New Assignment
+        // Section header switching away from Assignment Change / New Assignment / Abolished
         finalizeJob();
         activeSectionMarker = null;
         inNonChangeSection = true;
@@ -492,14 +554,16 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       };
       // Inline marker on the same line as the symbol overrides any section header
       currentJobMarker = r.marker || activeSectionMarker;
+      currentJobHasExplicitRole = false;
       currentJobInNonChangeSection = !r.marker && !activeSectionMarker && inNonChangeSection;
       inReliefContinuation = false;
 
       // Check if role also appears on the same line (e.g. "DO-01 CO Assignment Change 12/06/2026")
-      const symRoleM = fullLine.match(/^([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\s+(CO|AC|TC|COND)\b/i);
+      const symRoleM = fullLine.match(/^([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)[\s\-–/|(]+(CO|AC|TC|COND)\b/i);
       if (symRoleM) {
         const roleTok = symRoleM[2].toUpperCase();
         currentJob.role = roleTok === 'COND' ? 'CO' : roleTok;
+        currentJobHasExplicitRole = true;
       }
 
       // If this line ONLY had the symbol (+ role) + marker (no On Duty time), continue to next line
@@ -515,9 +579,11 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     const leadingLineRoleM = fullLine.match(/^(CO|AC|TC|COND)\b/i);
     if (ROLE_RE.test(firstColTok)) {
       currentJob.role = firstColTok === 'COND' ? 'CO' : firstColTok;
+      currentJobHasExplicitRole = true;
     } else if (leadingLineRoleM) {
       const roleTok = leadingLineRoleM[1].toUpperCase();
       currentJob.role = roleTok === 'COND' ? 'CO' : roleTok;
+      currentJobHasExplicitRole = true;
     }
 
     // FRA HOS line (standalone footer OR inline suffix on an Extra Assignment schedule row)
@@ -721,11 +787,12 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
 
   finalizeJob();
 
-  // Keep ONLY jobs tagged with Assignment Change or New Assignment
+  // Keep ONLY jobs tagged with Assignment Change, New Assignment, or Abolished
   const existingIds = new Set<string>();
   const mergedJobs: CrewJob[] = [];
   let assignmentChangeCount = 0;
   let newAssignmentCount = 0;
+  let abolishedCount = 0;
   let skippedCount = 0;
 
   for (const entry of parsedEntries) {
@@ -743,8 +810,10 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     mergedJobs.push(job);
     if (entry.marker.action === 'ASSIGNMENT_CHANGE') {
       assignmentChangeCount += 1;
-    } else {
+    } else if (entry.marker.action === 'NEW_ASSIGNMENT') {
       newAssignmentCount += 1;
+    } else {
+      abolishedCount += 1;
     }
   }
 
@@ -755,6 +824,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     jobs: mergedJobs,
     assignmentChangeCount,
     newAssignmentCount,
+    abolishedCount,
     skippedCount,
     effectiveDate: firstEffectiveDate,
     division,

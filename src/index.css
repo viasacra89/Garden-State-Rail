@@ -80,6 +80,14 @@
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
+
+  :where(:root:not(.dark)) .bg-white {
+    background-color: var(--surface-card, #ffffff);
+  }
+
+  :where(:root:not(.dark)) .bg-white\/95 {
+    background-color: color-mix(in srgb, var(--surface-card, #ffffff) 95%, transparent);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -98,6 +106,9 @@
 @media print {
   .no-print {
     display: none !important;
+  }
+  :root {
+    --surface-card: #ffffff !important;
   }
   body {
     background: #ffffff !important;

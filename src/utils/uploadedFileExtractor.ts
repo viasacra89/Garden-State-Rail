@@ -42,6 +42,7 @@ export interface ExtractedBulletinUpload {
   jobs: CrewJob[];
   assignmentChangeCount: number;
   newAssignmentCount: number;
+  abolishedCount: number;
   skippedCount: number;
   totalPages: number;
 }
@@ -173,6 +174,7 @@ export async function extractUploadedBulletinFile(
     jobs: jobsWithEffectiveDate,
     assignmentChangeCount: result.assignmentChangeCount,
     newAssignmentCount: result.newAssignmentCount,
+    abolishedCount: result.abolishedCount,
     skippedCount: result.skippedCount,
     totalPages: result.totalPages,
   };

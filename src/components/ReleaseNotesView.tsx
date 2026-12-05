@@ -9,6 +9,15 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.06a',
+    changes: [
+      'Enabled Background Tone switching in Light Mode (Slate, Soft Gray, Warm Stone, Sky Blue, Soft Sage, and High Contrast) across the page background, cards, sidebar, header, bottom bar, and browser theme color.',
+      'Added a "My Job" shortcut button to the Jobs menu and moved the "Save Job" button next to the job search bar.',
+      'Updated Bulletin processing so new non-abolished jobs are added to the job pool automatically, abolished jobs are never added, and existing abolished jobs are removed on the Bulletin effective date.',
+      'Fixed GitHub Pages blank white screen on subpath deployments and improved cached-bundle recovery.',
+    ],
+  },
+  {
     version: '1.0.6',
     changes: [
       'Added a Changelogs & Release Notes popup modal accessible from the Instructions tab and header.',

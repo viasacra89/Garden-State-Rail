@@ -175,12 +175,16 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   const formatBulletinActionSummary = (jobs: CrewJob[]) => {
     const changes = jobs.filter((j) => j.bulletinAction === 'ASSIGNMENT_CHANGE').length;
     const added = jobs.filter((j) => j.bulletinAction === 'NEW_ASSIGNMENT').length;
+    const abolished = jobs.filter((j) => j.bulletinAction === 'ABOLISHED').length;
     const parts: string[] = [];
     if (changes > 0) {
       parts.push(`${changes} ${changes === 1 ? 'Assignment Change' : 'Assignment Changes'}`);
     }
     if (added > 0) {
       parts.push(`${added} ${added === 1 ? 'New Assignment' : 'New Assignments'}`);
+    }
+    if (abolished > 0) {
+      parts.push(`${abolished} Abolished`);
     }
     if (parts.length === 0) {
       parts.push(`${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'}`);
@@ -444,7 +448,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           setErrorMessage(
             [
               initialRejectionMsg,
-              'No Assignment Change or New Assignment entries were found in that Bulletin file.',
+              'No Assignment Change, New Assignment, or Abolished entries were found in that Bulletin file.',
             ]
               .filter(Boolean)
               .join(' ')
@@ -477,7 +481,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       }
       if (emptyCount > 0) {
         parts.push(
-          `${emptyCount} ${emptyCount === 1 ? 'file had' : 'files had'} no Assignment Change or New Assignment entries.`
+          `${emptyCount} ${emptyCount === 1 ? 'file had' : 'files had'} no Assignment Change, New Assignment, or Abolished entries.`
         );
       }
       if (mergedCount > 0) {

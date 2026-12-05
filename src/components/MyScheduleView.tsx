@@ -391,6 +391,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     return calculateTotalHours(resolvedToday.onDuty, resolvedOffDuty);
   }, [resolvedToday, resolvedOffDuty]);
 
+  const pinnedMyJob = useMemo(
+    () => (pinnedMyJobId ? allJobs.find((j) => j.id === pinnedMyJobId) || null : null),
+    [allJobs, pinnedMyJobId]
+  );
   const isPinnedMyJob = Boolean(myJob && pinnedMyJobId === myJob.id);
 
   const divisionTabs = (
@@ -425,31 +429,32 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       </div>
 
       <div className="flex items-center pb-1.5 sm:pb-0">
-        {myJob ? (
-          <button
-            type="button"
-            onClick={() => onTogglePinMyJob(myJob.id)}
-            title={isPinnedMyJob ? 'Saved as My Job — click to unsave' : 'Save this job as My Job'}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              isPinnedMyJob
+        <button
+          type="button"
+          disabled={!pinnedMyJob}
+          onClick={() => {
+            if (!pinnedMyJob) return;
+            const targetDiv: DivisionId = pinnedMyJob.division === 'newark' ? 'newark' : 'hoboken';
+            onSelectMyJob(pinnedMyJob.id, targetDiv);
+            setJobPickerOpen(false);
+            setJobQuery('');
+          }}
+          title={
+            pinnedMyJob
+              ? `Go to My Job (${pinnedMyJob.symbol} ${pinnedMyJob.role})`
+              : 'No saved My Job yet — use Save Job to save one'
+          }
+          className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            !pinnedMyJob
+              ? 'border-slate-200 bg-white text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500'
+              : isPinnedMyJob
                 ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Star className={`h-3.5 w-3.5 ${isPinnedMyJob ? 'fill-current' : ''}`} />
-            Save Job
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled
-            title="Load a Crew Board source to save a job"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 text-xs font-medium text-slate-400 opacity-60 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500"
-          >
-            <Star className="h-3.5 w-3.5" />
-            Save Job
-          </button>
-        )}
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${isPinnedMyJob ? 'fill-current' : ''}`} />
+          My Job
+        </button>
       </div>
     </div>
   );
@@ -573,6 +578,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 </>
               )}
             </div>
+
+            <button
+              type="button"
+              disabled
+              title="Load a Crew Board source to save a job"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-400 opacity-60 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-500 sm:h-10 sm:min-h-0"
+            >
+              <Star className="h-4 w-4" />
+              Save Job
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1139,6 +1154,20 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               </>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => onTogglePinMyJob(myJob.id)}
+            title={isPinnedMyJob ? 'Saved as My Job — click to unsave' : 'Save this job as My Job'}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md border px-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:min-h-0 ${
+              isPinnedMyJob
+                ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Star className={`h-4 w-4 ${isPinnedMyJob ? 'fill-current' : ''}`} />
+            Save Job
+          </button>
         </div>
 
         {/* Date Picker */}

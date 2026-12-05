@@ -203,7 +203,11 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                   <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {SURFACE_PRESETS.map((preset) => {
                       const isSelected = prefs.surface === preset.id;
-                      const previewSwatch = darkMode ? preset.darkSwatch : preset.lightSwatch;
+                      const displayLabel =
+                        !darkMode && preset.lightLabel ? preset.lightLabel : preset.label;
+                      const previewSwatch = darkMode
+                        ? `linear-gradient(135deg, ${preset.scale['900']} 50%, ${preset.darkSwatch} 50%)`
+                        : `linear-gradient(135deg, ${preset.lightCardColor} 50%, ${preset.lightSwatch} 50%)`;
                       return (
                         <button
                           key={preset.id}
@@ -222,9 +226,9 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
                         >
                           <span
                             className="h-4 w-4 shrink-0 rounded-full border border-slate-300 dark:border-slate-600"
-                            style={{ backgroundColor: previewSwatch }}
+                            style={{ background: previewSwatch }}
                           />
-                          <span className="truncate">{preset.label}</span>
+                          <span className="truncate">{displayLabel}</span>
                         </button>
                       );
                     })}

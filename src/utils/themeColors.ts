@@ -9,7 +9,13 @@ export type AccentPresetId =
   | 'indigo'
   | 'custom';
 
-export type SurfacePresetId = 'slate' | 'neutral' | 'stone' | 'midnight' | 'oled';
+export type SurfacePresetId =
+  | 'slate'
+  | 'neutral'
+  | 'stone'
+  | 'midnight'
+  | 'sage'
+  | 'oled';
 
 export interface ThemeColorPrefs {
   accent: AccentPresetId;
@@ -42,8 +48,10 @@ export interface AccentPresetOption {
 export interface SurfacePresetOption {
   id: SurfacePresetId;
   label: string;
+  lightLabel?: string;
   lightSwatch: string;
   darkSwatch: string;
+  lightCardColor: string;
   lightThemeColor: string;
   darkThemeColor: string;
   scale: ColorScale;
@@ -222,8 +230,10 @@ export const SURFACE_PRESETS: SurfacePresetOption[] = [
   {
     id: 'slate',
     label: 'Slate',
+    lightLabel: 'Slate',
     lightSwatch: '#f8fafc',
     darkSwatch: '#0f172a',
+    lightCardColor: '#ffffff',
     lightThemeColor: '#ffffff',
     darkThemeColor: '#0f172a',
     scale: {
@@ -243,19 +253,21 @@ export const SURFACE_PRESETS: SurfacePresetOption[] = [
   {
     id: 'neutral',
     label: 'Neutral',
-    lightSwatch: '#fafafa',
+    lightLabel: 'Soft Gray',
+    lightSwatch: '#e4e4e7',
     darkSwatch: '#18181b',
-    lightThemeColor: '#ffffff',
+    lightCardColor: '#f3f3f5',
+    lightThemeColor: '#f3f3f5',
     darkThemeColor: '#18181b',
     scale: {
-      '50': '#fafafa',
-      '100': '#f4f4f5',
-      '200': '#e4e4e7',
-      '300': '#d4d4d8',
-      '400': '#a1a1aa',
-      '500': '#71717a',
-      '600': '#52525b',
-      '700': '#3f3f46',
+      '50': '#e4e4e7',
+      '100': '#d7d7dc',
+      '200': '#c7c7cf',
+      '300': '#b2b2bc',
+      '400': '#8e8e98',
+      '500': '#62626d',
+      '600': '#494952',
+      '700': '#3a3a42',
       '800': '#27272a',
       '900': '#18181b',
       '950': '#09090b',
@@ -264,19 +276,21 @@ export const SURFACE_PRESETS: SurfacePresetOption[] = [
   {
     id: 'stone',
     label: 'Warm Stone',
-    lightSwatch: '#faf8f5',
+    lightLabel: 'Warm Stone',
+    lightSwatch: '#efe4d2',
     darkSwatch: '#1c1917',
-    lightThemeColor: '#ffffff',
+    lightCardColor: '#faf4ea',
+    lightThemeColor: '#faf4ea',
     darkThemeColor: '#1c1917',
     scale: {
-      '50': '#fafaf9',
-      '100': '#f5f5f4',
-      '200': '#e7e5e4',
-      '300': '#d6d3d1',
-      '400': '#a8a29e',
-      '500': '#78716c',
-      '600': '#57534e',
-      '700': '#44403c',
+      '50': '#efe4d2',
+      '100': '#e4d5be',
+      '200': '#d4c3aa',
+      '300': '#beac92',
+      '400': '#968773',
+      '500': '#6b5e4e',
+      '600': '#52473b',
+      '700': '#413930',
       '800': '#292524',
       '900': '#1c1917',
       '950': '#0c0a09',
@@ -285,40 +299,67 @@ export const SURFACE_PRESETS: SurfacePresetOption[] = [
   {
     id: 'midnight',
     label: 'Midnight',
-    lightSwatch: '#f4f7fc',
+    lightLabel: 'Sky Blue',
+    lightSwatch: '#dae6f8',
     darkSwatch: '#0c1326',
-    lightThemeColor: '#ffffff',
+    lightCardColor: '#f2f6fc',
+    lightThemeColor: '#f2f6fc',
     darkThemeColor: '#0c1326',
     scale: {
-      '50': '#f4f7fc',
-      '100': '#e9eff9',
-      '200': '#d5e0f2',
-      '300': '#b5c6e3',
-      '400': '#8399c2',
-      '500': '#5a719e',
-      '600': '#41557e',
-      '700': '#2c3d61',
+      '50': '#dae6f8',
+      '100': '#c7daf6',
+      '200': '#aec8ee',
+      '300': '#8fafde',
+      '400': '#6988ba',
+      '500': '#496391',
+      '600': '#354b75',
+      '700': '#27395c',
       '800': '#192542',
       '900': '#0c1326',
       '950': '#050814',
     },
   },
   {
+    id: 'sage',
+    label: 'Deep Sage',
+    lightLabel: 'Soft Sage',
+    lightSwatch: '#d7ebe0',
+    darkSwatch: '#0a1914',
+    lightCardColor: '#eff8f3',
+    lightThemeColor: '#eff8f3',
+    darkThemeColor: '#0a1914',
+    scale: {
+      '50': '#d7ebe0',
+      '100': '#c4e0d1',
+      '200': '#abd0bc',
+      '300': '#8bb8a0',
+      '400': '#65917a',
+      '500': '#466e59',
+      '600': '#345544',
+      '700': '#253f32',
+      '800': '#152921',
+      '900': '#0a1914',
+      '950': '#040c09',
+    },
+  },
+  {
     id: 'oled',
     label: 'OLED Black',
-    lightSwatch: '#f9fafb',
+    lightLabel: 'High Contrast',
+    lightSwatch: '#cfd6df',
     darkSwatch: '#000000',
+    lightCardColor: '#ffffff',
     lightThemeColor: '#ffffff',
     darkThemeColor: '#000000',
     scale: {
-      '50': '#f9fafb',
-      '100': '#f3f4f6',
-      '200': '#e5e7eb',
-      '300': '#d1d5db',
-      '400': '#9ca3af',
-      '500': '#6b7280',
-      '600': '#4b5563',
-      '700': '#30343a',
+      '50': '#dde2e8',
+      '100': '#cfd6df',
+      '200': '#b8c0cc',
+      '300': '#94a0b2',
+      '400': '#64748b',
+      '500': '#475569',
+      '600': '#374151',
+      '700': '#1f2937',
       '800': '#1d2024',
       '900': '#0a0b0d',
       '950': '#000000',
@@ -498,11 +539,13 @@ export function applyThemeColorPrefs(prefs: ThemeColorPrefs): void {
     for (const shade of SHADE_KEYS) {
       rootStyle.removeProperty(`--color-slate-${shade}`);
     }
+    rootStyle.removeProperty('--surface-card');
   } else {
     const surfacePreset =
       SURFACE_PRESETS.find((p) => p.id === prefs.surface) || SURFACE_PRESETS[0];
     for (const shade of SHADE_KEYS) {
       rootStyle.setProperty(`--color-slate-${shade}`, surfacePreset.scale[shade]);
     }
+    rootStyle.setProperty('--surface-card', surfacePreset.lightCardColor);
   }
 }

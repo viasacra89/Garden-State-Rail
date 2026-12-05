@@ -631,10 +631,12 @@ export function pruneExpiredBulletins(
 
 /**
  * Computes the effective pooled Crew Board job list by starting with the base
- * Hoboken + Newark Crew Board jobs and merging Assignment Change & New Assignment
- * entries from Bulletins whose effective dates (from the marker line, falling back
- * to the Bulletin's A-BT two-Sundays-at-12:01-AM date) are in effect, in ascending
- * Bulletin order so higher-number Bulletins override lower ones.
+ * Hoboken + Newark Crew Board jobs and layering Bulletin entries in ascending
+ * Bulletin order so higher-number Bulletins override lower ones:
+ * - Non-abolished jobs that do not currently exist in the pool are added immediately
+ *   when the Bulletin is added (unless superseded by a newer in-effect Crew Board).
+ * - Existing jobs are updated once their Bulletin effective date/time arrives.
+ * - Abolished jobs are never added to the pool and are removed on/after their effective date.
  * Removing any Bulletin automatically falls back to the next highest Bulletin.
  */
 export function computeEffectivePooledJobs(
@@ -676,9 +678,11 @@ export function computeEffectivePooledJobs(
 
     for (const rawJob of bulletin.jobs) {
       const jobEffIso = getBulletinJobEffectiveIso(rawJob, bulletin);
+      const isAbolished = rawJob.bulletinAction === 'ABOLISHED';
 
-      if (!options?.includePending) {
-        const isJobInEffect = options?.targetIsoDate
+      const isJobInEffect = options?.includePending
+        ? true
+        : options?.targetIsoDate
           ? isBulletinInEffectOnDate(
               jobEffIso,
               options.targetIsoDate,
@@ -686,13 +690,11 @@ export function computeEffectivePooledJobs(
               bulletin.expiresIsoDate
             )
           : isBulletinInEffectAt(jobEffIso, now);
-        if (!isJobInEffect) {
-          continue;
-        }
-      }
 
-      const symRoleKey = makeSymbolRoleKey(rawJob.symbol, rawJob.role);
-      const matchedId = idBySymbolRole.get(symRoleKey);
+      const targetSymbol = rawJob.symbol.trim().toUpperCase();
+      const targetRole = (rawJob.role || '').trim().toUpperCase();
+      const symRoleKey = makeSymbolRoleKey(rawJob.symbol, rawJob.role || 'CO');
+      const matchedId = targetRole ? idBySymbolRole.get(symRoleKey) : undefined;
       const matchedExisting = matchedId ? byId.get(matchedId) : undefined;
 
       const resolvedDivision: DivisionId = matchedExisting
@@ -702,12 +704,30 @@ export function computeEffectivePooledJobs(
           inferDivisionFromTerminal(rawJob.terminal) ||
           'hoboken';
 
-      // Skip individual jobs from a mixed-date Bulletin if a newer Crew Board for that division supersedes them
+      // Skip individual jobs from a Bulletin if a newer Crew Board for that division supersedes them
       if (!options?.includePending && jobEffIso && options?.activeCrewBoardIsoByDivision) {
         const activeBoardIso = options.activeCrewBoardIsoByDivision[resolvedDivision];
         if (activeBoardIso && activeBoardIso <= checkRefIso && jobEffIso < activeBoardIso) {
           continue;
         }
+      }
+
+      if (isAbolished) {
+        if (!isJobInEffect) {
+          continue;
+        }
+        const explicitDiv = rawJob.division || bulletin.divisionHint || null;
+        for (const [existingId, existingJob] of Array.from(byId.entries())) {
+          if (existingJob.symbol.trim().toUpperCase() !== targetSymbol) continue;
+          if (targetRole && existingJob.role.trim().toUpperCase() !== targetRole) continue;
+          if (explicitDiv && getJobSource(existingJob) !== explicitDiv) continue;
+          byId.delete(existingId);
+          const existingKey = makeSymbolRoleKey(existingJob.symbol, existingJob.role);
+          if (idBySymbolRole.get(existingKey) === existingId) {
+            idBySymbolRole.delete(existingKey);
+          }
+        }
+        continue;
       }
 
       const resolvedJobEffDate =
@@ -718,6 +738,9 @@ export function computeEffectivePooledJobs(
         '';
 
       if (matchedExisting) {
+        if (!isJobInEffect) {
+          continue;
+        }
         const rawTermClean = (rawJob.terminal || '').trim().toUpperCase();
         const mergedTerminal = normalizeJobTerminal(
           rawJob.symbol,
@@ -755,6 +778,7 @@ export function computeEffectivePooledJobs(
           [
             {
               ...rawJob,
+              role: rawJob.role || 'CO',
               terminal: normalizeJobTerminal(
                 rawJob.symbol,
                 rawJob.terminal,
