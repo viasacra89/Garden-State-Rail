@@ -57,6 +57,7 @@ const STATION_CODE_ALIASES: Record<string, string[]> = {
   DU: ['DUNELLEN'],
 
   // Dual-context codes disambiguated by the train's actual stops
+  BB: ['BOUND BROOK', 'BRADLEY BEACH'],
   BF: ['BLOOMFIELD', 'BROADWAY', 'BROADWAY (FAIR LAWN)'],
   EL: ['ELIZABETH', 'ELBERON'],
   MD: ['MADISON', 'MIDDLETOWN, NY', 'MIDDLETOWN NY'],

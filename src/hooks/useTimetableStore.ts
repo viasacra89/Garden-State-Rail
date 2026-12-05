@@ -26,6 +26,12 @@ import {
 } from '../utils/effectiveDate';
 import { idbDelete, idbSet } from '../utils/idbStorage';
 import {
+  deleteRawSourceFile,
+  deleteRawSourceFilesByPrefix,
+  makeRawFileKey,
+  pruneRawSourceFilesByCategories,
+} from '../utils/rawFileStorage';
+import {
   awaitPreloadedTimetable,
   clearPreloadedTimetable,
   getPreloadedTimetable,
@@ -432,6 +438,7 @@ const STATION_AFFIX_NAMES: Record<string, string> = {
   CR: 'Cranford',
   UN: 'Union Station',
   DU: 'Dunellen',
+  BB: 'Bound Brook',
   MY: 'Morrisville Yard',
   PJ: 'Princeton Junction',
   PR: 'Princeton',
@@ -778,6 +785,19 @@ export function useTimetableStore() {
     lastPersistedDbRef.current = db;
     persistTimetableSnapshot(db);
   }, [db]);
+
+  // Keep raw source binary storage synchronized with active Employee Schedule files
+  useEffect(() => {
+    if (!hasHydratedIdbRef.current || isLoading) return;
+    const activeKeys = new Set<string>();
+    db.files.hoboken.forEach((f) =>
+      activeKeys.add(makeRawFileKey('timetable', f.id, 'hoboken'))
+    );
+    db.files.newark.forEach((f) =>
+      activeKeys.add(makeRawFileKey('timetable', f.id, 'newark'))
+    );
+    void pruneRawSourceFilesByCategories(['timetable'], activeKeys);
+  }, [isLoading, db.files]);
 
   const activeToday = useMemo(
     () => computeEffectivePooledTimetableForDate(db.files, todayIso),
@@ -1401,8 +1421,8 @@ export function useTimetableStore() {
       incoming: TimetableDataset,
       _mode: 'merge' | 'replace',
       division?: DivisionId,
-      options?: { effectiveDate?: string; replaceFileId?: string }
-    ) => {
+      options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
+    ): string => {
       const targetDivision: DivisionId = division || 'hoboken';
       const nowIso = new Date().toISOString();
       const sourceFile =
@@ -1414,10 +1434,13 @@ export function useTimetableStore() {
         : resolveEffectiveDate(sourceFile, '');
       const effectiveIsoDate = effectiveDateToIso(resolvedEff);
       const effectiveDate = effectiveIsoDate ? isoDateToUs(effectiveIsoDate) : resolvedEff;
+      const entryId =
+        options?.fileId ||
+        `tt_${targetDivision}_${effectiveIsoDate || 'undated'}_${Date.now()}`;
 
       const entry: TimetableFileEntry = normalizeTimetableFileEntry(
         {
-          id: `tt_${targetDivision}_${effectiveIsoDate || 'undated'}_${Date.now()}`,
+          id: entryId,
           division: targetDivision,
           sourceFile,
           effectiveDate,
@@ -1450,6 +1473,8 @@ export function useTimetableStore() {
           ),
         },
       }));
+
+      return entryId;
     },
     []
   );
@@ -1457,6 +1482,7 @@ export function useTimetableStore() {
   const removeTimetableFile = useCallback((division: DivisionId, fileId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    void deleteRawSourceFile(makeRawFileKey('timetable', fileId, division));
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
         ...prev.files,
@@ -1479,9 +1505,29 @@ export function useTimetableStore() {
     });
   }, []);
 
+  const reprocessAllEntries = useCallback(() => {
+    mutationSeqRef.current += 1;
+    hasHydratedIdbRef.current = true;
+    setDb((prev) => ({
+      schemaVersion: TIMETABLE_SCHEMA_VERSION,
+      meta: prev.meta,
+      files: {
+        hoboken: prev.files.hoboken
+          .map((f) => normalizeTimetableFileEntry(f, 'hoboken'))
+          .sort(compareDatedFilesDescending)
+          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
+        newark: prev.files.newark
+          .map((f) => normalizeTimetableFileEntry(f, 'newark'))
+          .sort(compareDatedFilesDescending)
+          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
+      },
+    }));
+  }, []);
+
   const clearTimetableDivision = useCallback((division: DivisionId) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    void deleteRawSourceFilesByPrefix(`timetable:${division}:`);
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
         ...prev.files,
@@ -1509,6 +1555,7 @@ export function useTimetableStore() {
     hasHydratedIdbRef.current = true;
     lastPersistedDbRef.current = EMPTY_TIMETABLE_DB;
     persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
+    void deleteRawSourceFilesByPrefix('timetable:');
     setDb(EMPTY_TIMETABLE_DB);
   }, []);
 
@@ -1546,6 +1593,7 @@ export function useTimetableStore() {
     resetTrainToBase,
     importTimetable,
     removeTimetableFile,
+    reprocessAllEntries,
     clearTimetableDivision,
     clearAllTimetable,
     resetAllTimetable,

@@ -1,9 +1,17 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, FileText } from 'lucide-react';
-import { ReleaseNotesView } from './ReleaseNotesView';
+import React, { useCallback, useState } from 'react';
+import { ChevronRight, FileText } from 'lucide-react';
+import { ChangelogModal } from './ChangelogModal';
 
 export const InstructionsView: React.FC = React.memo(() => {
-  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+
+  const handleOpenChangelog = useCallback(() => {
+    setChangelogOpen(true);
+  }, []);
+
+  const handleCloseChangelog = useCallback(() => {
+    setChangelogOpen(false);
+  }, []);
 
   return (
     <div className="space-y-4">
@@ -42,6 +50,7 @@ export const InstructionsView: React.FC = React.memo(() => {
 
           <div className="space-y-1.5 border-t border-slate-200 pt-6 dark:border-slate-800">
             <p>Users must add the files in Local Files.</p>
+            <p>Enable persistent storage for faster loading times.</p>
             <p>Data is NOT PROVIDED, as that would potentially violate guidelines.</p>
             <p>
               Because there is NO DATA PROVIDED, user must ensure all proper documentation is loaded,
@@ -66,39 +75,27 @@ export const InstructionsView: React.FC = React.memo(() => {
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"
-          onClick={() => setReleaseNotesOpen((open) => !open)}
-          aria-expanded={releaseNotesOpen}
-          aria-controls="instructions-release-notes-panel"
-          className={`flex min-h-[44px] w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
-            releaseNotesOpen
-              ? 'rounded-t-lg border-b border-slate-200 dark:border-slate-800'
-              : 'rounded-lg'
-          }`}
+          onClick={handleOpenChangelog}
+          aria-haspopup="dialog"
+          aria-expanded={changelogOpen}
+          className="flex min-h-[44px] w-full items-center justify-between gap-4 rounded-lg px-6 py-4 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
         >
           <div className="flex items-center gap-2.5">
             <FileText className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Release Notes
+                Release Notes &amp; Changelogs
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Version history and work in progress
+                View version history and work in progress
               </p>
             </div>
           </div>
-          {releaseNotesOpen ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
-          ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
-          )}
+          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
         </button>
-
-        {releaseNotesOpen && (
-          <div id="instructions-release-notes-panel" className="p-6 sm:p-8">
-            <ReleaseNotesView embedded />
-          </div>
-        )}
       </section>
+
+      <ChangelogModal open={changelogOpen} onClose={handleCloseChangelog} />
     </div>
   );
 });

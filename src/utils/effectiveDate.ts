@@ -104,6 +104,23 @@ function parseDateFromSegment(segment: string): string | null {
 }
 
 /**
+ * Extracts a calendar date from arbitrary text in MM/DD/YYYY format.
+ * Prioritizes dates appearing after EFF / EFF_DATE / EFFECTIVE markers when present,
+ * and returns null if no valid date is found.
+ */
+export function extractDatePreferringEffectiveMarker(
+  text: string | undefined | null
+): string | null {
+  if (!text) return null;
+  const effMarker = text.match(/(?:^|[^a-zA-Z])eff(?:ective)?(?:[\s._-]*date)?(?=$|[^a-zA-Z])(.*)$/i);
+  if (effMarker && effMarker[1]) {
+    const fromEff = parseDateFromSegment(effMarker[1]);
+    if (fromEff) return fromEff;
+  }
+  return parseDateFromSegment(text);
+}
+
+/**
  * Extracts an effective date from a file name (or path) in MM/DD/YYYY format.
  * Prioritizes dates appearing after EFF / EFF_DATE / EFFECTIVE markers when present.
  */
@@ -117,14 +134,7 @@ export function extractEffectiveDateFromFilename(filename: string | undefined | 
     .trim();
   if (!base) return null;
 
-  // Prefer the portion following an explicit EFF / EFFECTIVE marker
-  const effMarker = base.match(/(?:^|[^a-zA-Z])eff(?:ective)?(?:[\s._-]*date)?(?=$|[^a-zA-Z])(.*)$/i);
-  if (effMarker && effMarker[1]) {
-    const fromEff = parseDateFromSegment(effMarker[1]);
-    if (fromEff) return fromEff;
-  }
-
-  return parseDateFromSegment(base);
+  return extractDatePreferringEffectiveMarker(base);
 }
 
 /**

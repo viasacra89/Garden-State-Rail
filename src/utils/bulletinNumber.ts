@@ -1,10 +1,16 @@
+import {
+  effectiveDateToIso,
+  extractEffectiveDateFromFilename,
+  isoDateToUs,
+} from './effectiveDate';
+
 export interface ParsedBulletinCode {
   code: string;              // Canonical A-BT code, e.g. "48-26T"
   week: number;              // A: week of year (1..53)
   year: number;              // Full 4-digit year, e.g. 2026
   sortNumber: number;        // Canonical numeric key: year * 100 + week (e.g. 202648)
   effectiveIsoDate: string;  // YYYY-MM-DD of the 2nd Sunday after the given week
-  effectiveDisplay: string;  // "MM/DD/YYYY 12:01 AM"
+  effectiveDisplay: string;  // "MM/DD/YYYY"
 }
 
 function pad2(n: number): string {
@@ -37,7 +43,7 @@ export function computeBulletinEffectiveSunday(
   );
   return {
     effectiveIsoDate: formatIso(effectiveSunday),
-    effectiveDisplay: `${formatUsDate(effectiveSunday)} 12:01 AM`,
+    effectiveDisplay: formatUsDate(effectiveSunday),
   };
 }
 
@@ -75,7 +81,7 @@ export function computeTwoSundaysAfterDate(
   );
   return {
     effectiveIsoDate: formatIso(secondSunday),
-    effectiveDisplay: `${formatUsDate(secondSunday)} 12:01 AM`,
+    effectiveDisplay: formatUsDate(secondSunday),
   };
 }
 
@@ -235,6 +241,54 @@ export function parseBulletinCode(
   }
 
   return null;
+}
+
+export interface BulletinFilenameEffectiveInfo {
+  parsedCode: ParsedBulletinCode | null;
+  effectiveDate: string;
+  effectiveIsoDate: string | null;
+}
+
+/**
+ * Determines a Bulletin's effective date strictly from its filename:
+ * 1. A-BT code (e.g. "49-2026T.pdf" -> "12/13/2026")
+ * 2. Explicit calendar date in filename -> 2 Sundays after
+ */
+export function resolveBulletinEffectiveFromFilename(
+  filename?: string | null
+): BulletinFilenameEffectiveInfo {
+  const fromCode = parseStrictBulletinFilename(filename) || parseBulletinCode(filename);
+  if (fromCode) {
+    return {
+      parsedCode: fromCode,
+      effectiveDate: fromCode.effectiveDisplay,
+      effectiveIsoDate: fromCode.effectiveIsoDate,
+    };
+  }
+
+  const fromDate = extractEffectiveDateFromFilename(filename);
+  if (fromDate) {
+    const twoSun = computeTwoSundaysAfterDate(fromDate);
+    if (twoSun) {
+      return {
+        parsedCode: null,
+        effectiveDate: twoSun.effectiveDisplay,
+        effectiveIsoDate: twoSun.effectiveIsoDate,
+      };
+    }
+    const iso = effectiveDateToIso(fromDate);
+    return {
+      parsedCode: null,
+      effectiveDate: iso ? isoDateToUs(iso) : fromDate,
+      effectiveIsoDate: iso,
+    };
+  }
+
+  return {
+    parsedCode: null,
+    effectiveDate: '',
+    effectiveIsoDate: null,
+  };
 }
 
 /**

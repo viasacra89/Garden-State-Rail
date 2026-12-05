@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Calendar,
   CalendarClock,
@@ -32,6 +33,8 @@ import {
   getHolidayNameForDate,
   getUpcomingHolidays,
   getWeekDates,
+  hasValidDutyTime,
+  INCOMPLETE_CREW_BOARD_MESSAGE,
   parseAssignmentLegs,
   parseISODate,
   resolveJobForDate,
@@ -293,9 +296,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             onDuty: row.onDuty,
             notes: dateJob.notes,
           });
+      const isIncomplete =
+        !isOff && (!hasValidDutyTime(row.onDuty) || !hasValidDutyTime(offDuty));
       const durationMinutes = isOff ? null : calculateDurationMinutes(row.onDuty, offDuty);
       const totalHours = formatDurationMinutes(durationMinutes);
-      return { row, offDuty, durationMinutes, totalHours };
+      return { row, offDuty, durationMinutes, totalHours, isIncomplete };
     });
   }, [weekRows, myJob, getJobForDate, getOffDutyTime]);
 
@@ -957,6 +962,56 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     workingHolidaySet.has(uh.name.toLowerCase())
   );
 
+  const regularScheduleRows = activeJob.regularSchedules.map((r) => {
+    const rowOffDuty = getOffDutyTime(r.assignment, {
+      days: r.days,
+      role: activeJob.role,
+      targetDate: selectedDate,
+      onDuty: r.onDuty,
+      notes: activeJob.notes,
+    });
+    const isIncomplete = !hasValidDutyTime(r.onDuty) || !hasValidDutyTime(rowOffDuty);
+    return {
+      rule: r,
+      rowOffDuty,
+      rowTotalHours: calculateTotalHours(r.onDuty, rowOffDuty),
+      isIncomplete,
+    };
+  });
+
+  const holidayScheduleRows = activeJob.holidaySchedules.map((h) => {
+    const rowOffDuty = getOffDutyTime(h.assignment, {
+      isHoliday: true,
+      role: activeJob.role,
+      targetDate: selectedDate,
+      onDuty: h.onDuty,
+      notes: activeJob.notes,
+    });
+    const isIncomplete = !hasValidDutyTime(h.onDuty) || !hasValidDutyTime(rowOffDuty);
+    return {
+      rule: h,
+      rowOffDuty,
+      rowTotalHours: calculateTotalHours(h.onDuty, rowOffDuty),
+      isIncomplete,
+    };
+  });
+
+  const isActiveDayWorking =
+    resolvedToday.status !== 'RELIEF' && resolvedToday.status !== 'UNSCHEDULED';
+  const isTodayOnDutyMissing = isActiveDayWorking && !hasValidDutyTime(resolvedToday.onDuty);
+  const isTodayOffDutyMissing = isActiveDayWorking && !hasValidDutyTime(resolvedOffDuty);
+  const isTodayIncomplete = isTodayOnDutyMissing || isTodayOffDutyMissing;
+  const isJobGloballyIncomplete =
+    (activeJob.regularSchedules.length === 0 && activeJob.holidaySchedules.length === 0) ||
+    (regularScheduleRows.length > 0 && regularScheduleRows.every((item) => item.isIncomplete)) ||
+    (regularScheduleRows.length === 0 && holidayScheduleRows.some((item) => item.isIncomplete));
+  const showTodayIncompleteError = isTodayIncomplete || isJobGloballyIncomplete;
+  const hasIncompleteWeekRow =
+    weekRowSummaries.some((item) => item.isIncomplete) || isJobGloballyIncomplete;
+  const hasIncompleteRegularRow =
+    regularScheduleRows.length === 0 || regularScheduleRows.some((item) => item.isIncomplete);
+  const hasIncompleteHolidayRow = holidayScheduleRows.some((item) => item.isIncomplete);
+
   const renderStatusLabel = (status: typeof resolvedToday.status) => {
     switch (status) {
       case 'SCHEDULED':
@@ -1162,14 +1217,26 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
           <div className="px-5 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
-            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
-              {resolvedToday.onDuty}
+            <div
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
+                isTodayOnDutyMissing
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {resolvedToday.onDuty || '—'}
             </div>
           </div>
           <div className="px-5 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
-            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
-              {resolvedOffDuty}
+            <div
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
+                isTodayOffDutyMissing
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {resolvedOffDuty || '—'}
             </div>
           </div>
           <div className="px-5 py-4">
@@ -1196,6 +1263,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </div>
           </div>
         </div>
+
+        {showTodayIncompleteError && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+          </div>
+        )}
 
         {/* Assignment Breakdown Section */}
         <div className="px-6 py-5">
@@ -1443,6 +1520,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         </div>
 
+        {hasIncompleteWeekRow && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
             <thead>
@@ -1458,9 +1545,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours }) => {
+              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours, isIncomplete }) => {
                 const isSelected = row.date === selectedDate;
                 const isToday = row.date === todayStr;
+                const rowOnDutyMissing =
+                  row.status !== 'RELIEF' && row.status !== 'UNSCHEDULED' && !hasValidDutyTime(row.onDuty);
+                const rowOffDutyMissing =
+                  row.status !== 'RELIEF' && row.status !== 'UNSCHEDULED' && !hasValidDutyTime(rowOffDuty);
                 return (
                   <tr
                     key={row.date}
@@ -1482,11 +1573,23 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
                       {row.dayCode}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm font-medium tabular-nums text-slate-900 dark:text-white">
-                      {row.onDuty}
+                    <td
+                      className={`whitespace-nowrap px-4 py-3 font-mono text-sm font-medium tabular-nums ${
+                        rowOnDutyMissing
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {row.onDuty || '—'}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
-                      {rowOffDuty}
+                    <td
+                      className={`whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums ${
+                        rowOffDutyMissing
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {rowOffDuty || '—'}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
                       {rowTotalHours}
@@ -1498,20 +1601,21 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       {row.assignment}
                     </td>
                     <td className="whitespace-nowrap px-6 py-3 text-xs">
-                      {row.status === 'SCHEDULED' && (
+                      {isIncomplete ? (
+                        <span className="font-semibold text-red-600 dark:text-red-400">
+                          Incomplete Times
+                        </span>
+                      ) : row.status === 'SCHEDULED' ? (
                         <span className="font-medium text-emerald-700 dark:text-emerald-400">
                           Scheduled
                         </span>
-                      )}
-                      {row.status === 'HOLIDAY' && (
+                      ) : row.status === 'HOLIDAY' ? (
                         <span className="font-medium text-amber-700 dark:text-amber-400">
                           Holiday · {row.holidayName}
                         </span>
-                      )}
-                      {row.status === 'RELIEF' && (
+                      ) : row.status === 'RELIEF' ? (
                         <span className="text-slate-500 dark:text-slate-400">Relief Day</span>
-                      )}
-                      {row.status === 'UNSCHEDULED' && (
+                      ) : (
                         <span className="text-slate-400">Unscheduled</span>
                       )}
                     </td>
@@ -1537,10 +1641,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             }`}
           >
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Regular Schedule
                 </h3>
+                {hasIncompleteRegularRow && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Incomplete
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Relief Days:{' '}
@@ -1553,61 +1663,79 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
             )}
           </button>
-          {regularScheduleOpen &&
-            (activeJob.regularSchedules.length === 0 ? (
-              <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                No regular weekly assignments listed for {activeJob.symbol} ({activeJob.role}).
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-                      <th className="px-6 py-2">On Duty</th>
-                      <th className="px-4 py-2">Off Duty</th>
-                      <th className="px-4 py-2">Total Hours</th>
-                      <th className="px-4 py-2">Days</th>
-                      <th className="px-3 py-2">HOS</th>
-                      <th className="px-4 py-2">Assignment</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {activeJob.regularSchedules.map((r) => {
-                      const rowOffDuty = getOffDutyTime(r.assignment, {
-                        days: r.days,
-                        role: activeJob.role,
-                        targetDate: selectedDate,
-                        onDuty: r.onDuty,
-                        notes: activeJob.notes,
-                      });
-                      const rowTotalHours = calculateTotalHours(r.onDuty, rowOffDuty);
-                      return (
-                        <tr key={r.id}>
-                          <td className="whitespace-nowrap px-6 py-2.5 font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
-                            {r.onDuty}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            {rowOffDuty}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                            {rowTotalHours}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-700 dark:text-slate-300">
-                            {r.daysLabel}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                            {formatHosType(r.hos, activeJob.fraHosType) || '—'}
-                          </td>
-                          <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
-                            {r.assignment}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ))}
+          {regularScheduleOpen && (
+            <>
+              {hasIncompleteRegularRow && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                </div>
+              )}
+              {regularScheduleRows.length === 0 ? (
+                <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No regular weekly assignments listed for {activeJob.symbol} ({activeJob.role}).
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+                        <th className="px-6 py-2">On Duty</th>
+                        <th className="px-4 py-2">Off Duty</th>
+                        <th className="px-4 py-2">Total Hours</th>
+                        <th className="px-4 py-2">Days</th>
+                        <th className="px-3 py-2">HOS</th>
+                        <th className="px-4 py-2">Assignment</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {regularScheduleRows.map(({ rule: r, rowOffDuty, rowTotalHours }) => {
+                        const rowOnDutyMissing = !hasValidDutyTime(r.onDuty);
+                        const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
+                        return (
+                          <tr key={r.id}>
+                            <td
+                              className={`whitespace-nowrap px-6 py-2.5 font-mono font-medium tabular-nums ${
+                                rowOnDutyMissing
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {r.onDuty || '—'}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                                rowOffDutyMissing
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {rowOffDuty || '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {rowTotalHours}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-700 dark:text-slate-300">
+                              {r.daysLabel}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                              {formatHosType(r.hos, activeJob.fraHosType) || '—'}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
+                              {r.assignment}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
         </section>
 
         <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -1622,10 +1750,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             }`}
           >
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Holiday Schedule
                 </h3>
+                {hasIncompleteHolidayRow && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Incomplete
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Working Holidays:{' '}
@@ -1643,7 +1777,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
           {holidayScheduleOpen && (
             <>
-              {activeJob.holidaySchedules.length === 0 ? (
+              {hasIncompleteHolidayRow && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                </div>
+              )}
+              {holidayScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No holiday overrides listed on the crewboard for {activeJob.symbol} ({activeJob.role}).
                 </div>
@@ -1661,25 +1804,31 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {activeJob.holidaySchedules.map((h) => {
-                        const rowOffDuty = getOffDutyTime(h.assignment, {
-                          isHoliday: true,
-                          role: activeJob.role,
-                          targetDate: selectedDate,
-                          onDuty: h.onDuty,
-                          notes: activeJob.notes,
-                        });
-                        const rowTotalHours = calculateTotalHours(h.onDuty, rowOffDuty);
+                      {holidayScheduleRows.map(({ rule: h, rowOffDuty, rowTotalHours }) => {
+                        const rowOnDutyMissing = !hasValidDutyTime(h.onDuty);
+                        const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
                         return (
                           <tr key={h.id}>
                             <td className="whitespace-nowrap px-6 py-2.5 font-medium text-slate-900 dark:text-slate-100">
                               {h.holiday}
                             </td>
-                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                              {h.onDuty}
+                            <td
+                              className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                                rowOnDutyMissing
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {h.onDuty || '—'}
                             </td>
-                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                              {rowOffDuty}
+                            <td
+                              className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                                rowOffDutyMissing
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {rowOffDuty || '—'}
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                               {rowTotalHours}

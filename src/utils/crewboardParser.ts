@@ -764,6 +764,90 @@ const ROLE_RE = /^(CO|AC|TC|COND)$/;
 const TIME_RE = /^\d{1,2}\s*:\s*\d{2}\s*(A\.?M\.?|P\.?M\.?)$/i;
 const INLINE_TIME_RE = /\b\d{1,2}\s*:\s*\d{2}\s*(?:A\.?M\.?|P\.?M\.?)\b/i;
 const HOS_RE = /^\([0-9A-Za-z]+\)$/;
+const HOS_INNER_SRC = '(?:[123](?:R[12]?)?|R[12])';
+const LEADING_PARENS_HOS_RE = new RegExp(
+  `^\\s*-?\\s*\\(\\s*(${HOS_INNER_SRC})\\s*\\)(?:\\s*-*\\s*([\\s\\S]*))?$`,
+  'i'
+);
+
+/**
+ * Extracts a leading parenthesized HOS token (e.g. "(2)" in "(2) TR3896NB-3897")
+ * out of an assignment string into `hos`, leaving clean train/directive text in `assignment`.
+ */
+export function extractLeadingHosFromAssignment(
+  rawAssignment: string,
+  existingHos = ''
+): { hos: string; assignment: string } {
+  let assignment = (rawAssignment || '').replace(/\uFFFD/g, '-').trim();
+  let hos = (existingHos || '').trim();
+
+  for (let i = 0; i < 2; i++) {
+    const m = assignment.match(LEADING_PARENS_HOS_RE);
+    if (!m) break;
+    const tag = `(${m[1].toUpperCase()})`;
+    if (!hos) hos = tag;
+    assignment = (m[2] || '').trim();
+  }
+
+  return { hos, assignment };
+}
+
+/**
+ * Normalizes columnar PDF/virtual-PDF fields (colDays, colHos, colAssign) when an HOS
+ * token drifts across column x-boundaries (into colDays, split across x=320, or into colAssign).
+ */
+export function normalizeColumnarFields(params: {
+  colDays: string;
+  colHos: string;
+  colAssign: string;
+  fraHosTag?: string;
+}): {
+  daysText: string;
+  hos: string;
+  assignment: string;
+} {
+  let daysText = (params.colDays || '').trim();
+  let hosRaw = (params.colHos || '').trim();
+  let assignRaw = (params.colAssign || '').replace(/\uFFFD/g, '-').trim();
+
+  if (!hosRaw) {
+    const trailingM = daysText.match(new RegExp(`\\s+(\\(\\s*${HOS_INNER_SRC}\\s*\\))$`, 'i'));
+    if (trailingM) {
+      hosRaw = trailingM[1].replace(/\s+/g, '').toUpperCase();
+      daysText = daysText.slice(0, trailingM.index).trim();
+    }
+  }
+
+  if (hosRaw === '(') {
+    const splitM = assignRaw.match(new RegExp(`^(${HOS_INNER_SRC})\\)\\s*(?:-+\\s*)?([\\s\\S]*)$`, 'i'));
+    if (splitM) {
+      hosRaw = `(${splitM[1].toUpperCase()})`;
+      assignRaw = (splitM[2] || '').trim();
+    }
+  }
+
+  const hosPlusAssign = hosRaw.match(new RegExp(`^\\(\\s*(${HOS_INNER_SRC})\\s*\\)\\s+([\\s\\S]+)$`, 'i'));
+  if (hosPlusAssign) {
+    hosRaw = `(${hosPlusAssign[1].toUpperCase()})`;
+    const spilled = hosPlusAssign[2].trim();
+    assignRaw = assignRaw ? `${spilled}${assignRaw.startsWith('-') ? '' : ' '}${assignRaw}` : spilled;
+  }
+
+  const normalizedHos = HOS_RE.test(hosRaw)
+    ? hosRaw
+    : new RegExp(`^${HOS_INNER_SRC}$`, 'i').test(hosRaw)
+      ? `(${hosRaw.toUpperCase()})`
+      : hosRaw;
+
+  const extracted = extractLeadingHosFromAssignment(assignRaw, normalizedHos || params.fraHosTag || '');
+
+  return {
+    daysText,
+    hos: extracted.hos,
+    assignment: extracted.assignment,
+  };
+}
+
 export const HOLIDAY_EXPR_SRC =
   "(?:MLK(?:(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day))?|Martin\\s+Luther\\s+King(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day)|President(?:['’]?s|s['’]?)?\\s+Day|Memorial\\s+Day|Independence\\s+Day|Labor\\s+Day|Day\\s+After\\s+Thanksgiving|Thanksgiving\\s+Day|Christmas\\s+Day|New\\s+Year(?:['’]?s|s['’]?)?\\s+Day)";
 
@@ -772,11 +856,11 @@ const WORKING_HOLIDAYS_HEADER_RE = /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\
 const DAY_TOKEN_GROUP =
   '(?:MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY|M-F)\\.?';
 const EXTRA_DAYS_EXPR_RE = new RegExp(
-  `^(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+(${DAY_TOKEN_GROUP}(?:[\\s,/-]+(?:&\\s*)?${DAY_TOKEN_GROUP})*)(?:\\s+(\\([0-9A-Za-z]+\\)))?(?:\\s+(.*))?$`,
+  `^(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+(${DAY_TOKEN_GROUP}(?:[\\s,/-]+(?:&\\s*)?${DAY_TOKEN_GROUP})*)(?:\\s*(\\([0-9A-Za-z]+\\)))?(?:\\s+(.*))?$`,
   'i'
 );
 const INLINE_HOLIDAY_EXPR_RE = new RegExp(
-  `^(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+(${HOLIDAY_EXPR_SRC})(?:\\s+(\\([0-9A-Za-z]+\\)))?(?:\\s+(.*))?$`,
+  `^(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+(${HOLIDAY_EXPR_SRC})(?:\\s*(\\([0-9A-Za-z]+\\)))?(?:\\s+(.*))?$`,
   'i'
 );
 const YARD_HOLIDAY_ROW_RE = new RegExp(
@@ -904,6 +988,16 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
         currentJob.reliefDays = relief;
         currentJob.reliefDaysLabel = formatDaysLabel(relief);
       }
+      currentJob.regularSchedules.forEach((r) => {
+        const cleaned = extractLeadingHosFromAssignment(r.assignment, r.hos);
+        r.hos = cleaned.hos;
+        r.assignment = cleaned.assignment;
+      });
+      currentJob.holidaySchedules.forEach((h) => {
+        const cleaned = extractLeadingHosFromAssignment(h.assignment, h.hos);
+        h.hos = cleaned.hos;
+        h.assignment = cleaned.assignment;
+      });
       backfillEmptyHolidayRules(currentJob);
       if (!isContinuingPrevJob) {
         currentJob.id = makeUniqueJobId(currentJob.symbol, currentJob.role, existingIds);
@@ -1053,13 +1147,17 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
       if (colOnDuty && TIME_RE.test(colOnDuty) && colDays.trim()) {
         inReliefContinuation = false;
         const onDuty = normalizeTime(colOnDuty);
-        const hos = (HOS_RE.test(colHos) ? colHos : colHos.trim()) || fraInfo.hosTag;
-        const assignment = cleanAssignCol.replace(/\uFFFD/g, '-').trim();
+        const { daysText, hos, assignment } = normalizeColumnarFields({
+          colDays,
+          colHos,
+          colAssign: cleanAssignCol,
+          fraHosTag: fraInfo.hosTag,
+        });
 
-        if (isHolidayLabel(colDays)) {
+        if (isHolidayLabel(daysText)) {
           const rule: HolidayRule = {
             id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
-            holiday: canonicalizeHolidayName(colDays),
+            holiday: canonicalizeHolidayName(daysText),
             onDuty,
             hos,
             assignment,
@@ -1067,11 +1165,11 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
           currentJob.holidaySchedules.push(rule);
           lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
         } else {
-          const days = parseDaysExpression(colDays);
+          const days = parseDaysExpression(daysText);
           const rule: ScheduleRule = {
             id: `${currentJob.symbol}-r-${currentJob.regularSchedules.length + 1}`,
             onDuty,
-            daysLabel: colDays.trim(),
+            daysLabel: daysText,
             days,
             hos,
             assignment,
@@ -1093,17 +1191,20 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
           inReliefContinuation = false;
           const onDuty = normalizeTime(inlineHolM[1]);
           const holidayLabel = inlineHolM[2].trim();
-          const hos = (inlineHolM[3] || '').trim() || fraInfo.hosTag;
-          const assignment = (inlineHolM[4] || '')
+          const rawAssign = (inlineHolM[4] || '')
             .replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '')
             .replace(/\uFFFD/g, '-')
             .trim();
+          const extracted = extractLeadingHosFromAssignment(
+            rawAssign,
+            (inlineHolM[3] || '').trim() || fraInfo.hosTag
+          );
           currentJob.holidaySchedules.push({
             id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
             holiday: canonicalizeHolidayName(holidayLabel),
             onDuty,
-            hos,
-            assignment,
+            hos: extracted.hos,
+            assignment: extracted.assignment,
           });
           lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
           continue;
@@ -1113,15 +1214,17 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
           inReliefContinuation = false;
           const onDuty = normalizeTime(inlineM[1]);
           const daysLabel = inlineM[2].trim();
-          const hos = (inlineM[3] || '').trim() || fraInfo.hosTag;
-          const assignment = (inlineM[4] || '').replace(/\uFFFD/g, '-').trim();
+          const extracted = extractLeadingHosFromAssignment(
+            inlineM[4] || '',
+            (inlineM[3] || '').trim() || fraInfo.hosTag
+          );
           currentJob.regularSchedules.push({
             id: `${currentJob.symbol}-r-${currentJob.regularSchedules.length + 1}`,
             onDuty,
             daysLabel,
             days: parseDaysExpression(daysLabel),
-            hos,
-            assignment,
+            hos: extracted.hos,
+            assignment: extracted.assignment,
           });
           lastTarget = { type: 'regular', index: currentJob.regularSchedules.length - 1 };
           continue;
@@ -1130,15 +1233,22 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
 
       // Wrapped continuation of assignment string on the next line (e.g. "SU6627", "0544", "XB33", "1872", "NY9225")
       if (!colOnDuty && !colDays && !colHos && cleanAssignCol && lastTarget) {
-        const cont = cleanAssignCol.replace(/\uFFFD/g, '-').trim();
-        if (lastTarget.type === 'regular') {
-          const prev = currentJob.regularSchedules[lastTarget.index].assignment;
-          const joiner = prev.endsWith('-') ? '' : '-';
-          currentJob.regularSchedules[lastTarget.index].assignment = `${prev}${joiner}${cont}`;
-        } else {
-          const prev = currentJob.holidaySchedules[lastTarget.index].assignment;
-          const joiner = prev.endsWith('-') ? '' : '-';
-          currentJob.holidaySchedules[lastTarget.index].assignment = `${prev}${joiner}${cont}`;
+        let cont = cleanAssignCol.replace(/\uFFFD/g, '-').trim();
+        const targetRule =
+          lastTarget.type === 'regular'
+            ? currentJob.regularSchedules[lastTarget.index]
+            : currentJob.holidaySchedules[lastTarget.index];
+        const prev = targetRule.assignment;
+        if (!prev.trim()) {
+          const extracted = extractLeadingHosFromAssignment(cont, targetRule.hos);
+          if (extracted.hos && !targetRule.hos) {
+            targetRule.hos = extracted.hos;
+          }
+          cont = extracted.assignment;
+        }
+        if (cont) {
+          const joiner = !prev || prev.endsWith('-') || cont.startsWith('-') ? '' : '-';
+          targetRule.assignment = `${prev}${joiner}${cont}`;
         }
       }
     }
@@ -1172,7 +1282,7 @@ function parseYardPage(
     terminal: string;
     schedRows: { onDuty: string; daysLabel: string; hos?: string }[];
     reliefDaysLabel: string;
-    holidayRows: { onDuty: string; holiday: string; extraAssign?: string }[];
+    holidayRows: { onDuty: string; holiday: string; hos?: string; extraAssign?: string }[];
     assignLines: string[];
     holidayAssignLines: string[];
     fraHosType: string;
@@ -1183,25 +1293,37 @@ function parseYardPage(
   const flush = () => {
     if (!current) return;
     const hosNum = /Type\s*2/i.test(current.fraHosType) ? '(2)' : /Type\s*1/i.test(current.fraHosType) ? '(1)' : '';
-    const mainAssignment = current.assignLines.join(' ').replace(/\s+/g, ' ').trim();
-    const holAssignment = current.holidayAssignLines.join(' ').replace(/\s+/g, ' ').trim() || mainAssignment;
+    const mainExtracted = extractLeadingHosFromAssignment(
+      current.assignLines.join(' ').replace(/\s+/g, ' ').trim()
+    );
+    const mainAssignment = mainExtracted.assignment;
+    const holExtracted = extractLeadingHosFromAssignment(
+      current.holidayAssignLines.join(' ').replace(/\s+/g, ' ').trim()
+    );
+    const holAssignment = holExtracted.assignment || mainAssignment;
 
     const regularSchedules: ScheduleRule[] = current.schedRows.map((s, idx) => ({
       id: `${current!.symbol}-r-${idx + 1}`,
       onDuty: normalizeTime(s.onDuty),
       daysLabel: s.daysLabel.trim(),
       days: parseDaysExpression(s.daysLabel),
-      hos: s.hos || hosNum,
+      hos: s.hos || mainExtracted.hos || hosNum,
       assignment: mainAssignment,
     }));
 
-    const holidaySchedules: HolidayRule[] = current.holidayRows.map((h, idx) => ({
-      id: `${current!.symbol}-h-${idx + 1}`,
-      holiday: canonicalizeHolidayName(h.holiday),
-      onDuty: normalizeTime(h.onDuty),
-      hos: hosNum,
-      assignment: h.extraAssign || holAssignment,
-    }));
+    const holidaySchedules: HolidayRule[] = current.holidayRows.map((h, idx) => {
+      const assignCleaned = extractLeadingHosFromAssignment(
+        h.extraAssign || holAssignment,
+        h.hos || holExtracted.hos || mainExtracted.hos || hosNum
+      );
+      return {
+        id: `${current!.symbol}-h-${idx + 1}`,
+        holiday: canonicalizeHolidayName(h.holiday),
+        onDuty: normalizeTime(h.onDuty),
+        hos: assignCleaned.hos,
+        assignment: assignCleaned.assignment,
+      };
+    });
 
     const role = current.role === 'COND' ? 'CO' : current.role || 'CO';
 
@@ -1270,13 +1392,14 @@ function parseYardPage(
         }
         const contHolMatch = fullLine.match(YARD_HOLIDAY_ROW_RE);
         if (contHolMatch) {
-          const tail = (contHolMatch[3] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '').trim();
+          const rawTail = (contHolMatch[3] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '').trim();
+          const cleaned = extractLeadingHosFromAssignment(rawTail);
           prevJob.holidaySchedules.push({
             id: `${prevJob.symbol}-h-${prevJob.holidaySchedules.length + 1}`,
             holiday: canonicalizeHolidayName(contHolMatch[2].trim()),
             onDuty: normalizeTime(contHolMatch[1]),
-            hos: '',
-            assignment: tail,
+            hos: cleaned.hos,
+            assignment: cleaned.assignment,
           });
           backfillEmptyHolidayRules(prevJob);
           continue;
@@ -1347,13 +1470,15 @@ function parseYardPage(
     const holMatch = fullLine.match(YARD_HOLIDAY_ROW_RE);
     if (holMatch) {
       current.inHolidays = true;
-      const tail = (holMatch[3] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '').trim();
-      if (tail) {
-        current.holidayAssignLines.push(tail);
+      const rawTail = (holMatch[3] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '').trim();
+      const cleaned = extractLeadingHosFromAssignment(rawTail);
+      if (cleaned.assignment) {
+        current.holidayAssignLines.push(cleaned.assignment);
       }
       current.holidayRows.push({
         onDuty: normalizeTime(holMatch[1]),
         holiday: holMatch[2].trim(),
+        hos: cleaned.hos,
       });
       continue;
     }
@@ -1367,13 +1492,17 @@ function parseYardPage(
     const schedCandidate = /^\d{1,2}\s*:\s*\d{2}/.test(restAfterSym) ? restAfterSym : strippedFull;
     const schedMatch = schedCandidate.match(EXTRA_DAYS_EXPR_RE);
     if (schedMatch && !current.inHolidays) {
+      const cleaned = extractLeadingHosFromAssignment(
+        schedMatch[4] || '',
+        (schedMatch[3] || '').trim()
+      );
       current.schedRows.push({
         onDuty: normalizeTime(schedMatch[1]),
         daysLabel: schedMatch[2].trim(),
-        hos: (schedMatch[3] || '').trim(),
+        hos: cleaned.hos,
       });
-      if (schedMatch[4]?.trim()) {
-        current.assignLines.push(schedMatch[4].trim());
+      if (cleaned.assignment) {
+        current.assignLines.push(cleaned.assignment);
       }
       continue;
     }
@@ -1388,7 +1517,14 @@ function parseYardPage(
       const last = current.schedRows[current.schedRows.length - 1];
       last.daysLabel = `${last.daysLabel} ${extraDaysOnly}`;
       const rightText = joinTokens(row.items.filter((i) => i.x >= 260));
-      if (rightText) current.assignLines.push(rightText);
+      if (rightText) {
+        const cleaned =
+          current.assignLines.length === 0
+            ? extractLeadingHosFromAssignment(rightText, last.hos)
+            : { hos: last.hos || '', assignment: rightText };
+        if (cleaned.hos && !last.hos) last.hos = cleaned.hos;
+        if (cleaned.assignment) current.assignLines.push(cleaned.assignment);
+      }
       continue;
     }
 
@@ -1398,7 +1534,16 @@ function parseYardPage(
       if (current.inHolidays) {
         current.holidayAssignLines.push(assignPart);
       } else if (!/^\((DRILL|RELAY|AQUA TRAIN)\)$/i.test(assignPart)) {
-        current.assignLines.push(assignPart);
+        const cleaned =
+          current.assignLines.length === 0
+            ? extractLeadingHosFromAssignment(assignPart)
+            : { hos: '', assignment: assignPart };
+        if (cleaned.hos && current.schedRows.length > 0) {
+          current.schedRows.forEach((s) => {
+            if (!s.hos) s.hos = cleaned.hos;
+          });
+        }
+        if (cleaned.assignment) current.assignLines.push(cleaned.assignment);
       } else {
         current.notes.push(assignPart);
       }
@@ -1542,12 +1687,16 @@ function parseExtraPage(
     }
     const holM = candidateBody.match(INLINE_HOLIDAY_EXPR_RE);
     if (holM) {
+      const cleaned = extractLeadingHosFromAssignment(
+        (holM[4] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, ''),
+        (holM[3] || '').trim() || hosTag
+      );
       current.holidaySchedules.push({
         id: `${current.symbol}-h-${current.holidaySchedules.length + 1}`,
         holiday: canonicalizeHolidayName(holM[2].trim()),
         onDuty: normalizeTime(holM[1]),
-        hos: (holM[3] || '').trim() || hosTag,
-        assignment: (holM[4] || '').replace(/\uFFFD/g, '-').trim(),
+        hos: cleaned.hos,
+        assignment: cleaned.assignment,
       });
       continue;
     }
@@ -1557,14 +1706,14 @@ function parseExtraPage(
       const onDuty = normalizeTime(schedM[1]);
       const daysLabel = schedM[2].trim();
       const explicitHos = (schedM[3] || '').trim();
-      const assignment = (schedM[4] || '').replace(/\uFFFD/g, '-').trim();
+      const cleaned = extractLeadingHosFromAssignment(schedM[4] || '', explicitHos || hosTag);
       current.regularSchedules.push({
         id: `${current.symbol}-r-${current.regularSchedules.length + 1}`,
         onDuty,
         daysLabel,
         days: parseDaysExpression(daysLabel),
-        hos: explicitHos || hosTag,
-        assignment,
+        hos: cleaned.hos,
+        assignment: cleaned.assignment,
       });
       continue;
     }
@@ -1591,7 +1740,12 @@ function parseExtraPage(
       !/^Page\s+\d+/i.test(withoutFra)
     ) {
       const lastRule = current.regularSchedules[current.regularSchedules.length - 1];
-      const cont = withoutFra.replace(/\uFFFD/g, '-').trim();
+      let cont = withoutFra.replace(/\uFFFD/g, '-').trim();
+      if (!lastRule.assignment.trim()) {
+        const cleaned = extractLeadingHosFromAssignment(cont, lastRule.hos || hosTag);
+        if (cleaned.hos && !lastRule.hos) lastRule.hos = cleaned.hos;
+        cont = cleaned.assignment;
+      }
       if (cont) {
         const joiner = !lastRule.assignment
           ? ''
@@ -1746,20 +1900,19 @@ function parseBodyLine(job: CrewJob, body: string) {
 
   // Match: Time + Days/Holiday + (HOS) + Assignment
   const m = cleanBody.match(
-    /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s+(\([0-9A-Za-z]+\))\s+(.+)$/i
+    /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s*(\([0-9A-Za-z]+\))\s+(.+)$/i
   );
   if (m) {
     const onDuty = normalizeTime(m[1]);
     const dayOrHol = m[2].trim();
-    const hos = m[3].trim();
-    const assignment = m[4].trim();
+    const cleaned = extractLeadingHosFromAssignment(m[4], m[3].trim());
     if (isHolidayLabel(dayOrHol)) {
       job.holidaySchedules.push({
         id: `${job.symbol}-h-${job.holidaySchedules.length + 1}`,
         holiday: canonicalizeHolidayName(dayOrHol),
         onDuty,
-        hos,
-        assignment,
+        hos: cleaned.hos,
+        assignment: cleaned.assignment,
       });
     } else {
       job.regularSchedules.push({
@@ -1767,8 +1920,8 @@ function parseBodyLine(job: CrewJob, body: string) {
         onDuty,
         daysLabel: dayOrHol,
         days: parseDaysExpression(dayOrHol),
-        hos,
-        assignment,
+        hos: cleaned.hos,
+        assignment: cleaned.assignment,
       });
     }
     return;
@@ -1783,14 +1936,16 @@ function parseBodyLine(job: CrewJob, body: string) {
   if (holM) {
     const onDuty = normalizeTime(holM[1]);
     const holidayLabel = holM[2].trim();
-    const hos = (holM[3] || '').trim() || fraInfo.hosTag;
-    const assignment = (holM[4] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, '').trim();
+    const cleaned = extractLeadingHosFromAssignment(
+      (holM[4] || '').replace(/\(\*\*\*HOLIDAYS\*\*\*\)/i, ''),
+      (holM[3] || '').trim() || fraInfo.hosTag
+    );
     job.holidaySchedules.push({
       id: `${job.symbol}-h-${job.holidaySchedules.length + 1}`,
       holiday: canonicalizeHolidayName(holidayLabel),
       onDuty,
-      hos,
-      assignment,
+      hos: cleaned.hos,
+      assignment: cleaned.assignment,
     });
     return;
   }
@@ -1800,15 +1955,17 @@ function parseBodyLine(job: CrewJob, body: string) {
   if (extraM) {
     const onDuty = normalizeTime(extraM[1]);
     const dayOrHol = extraM[2].trim();
-    const hos = (extraM[3] || '').trim() || fraInfo.hosTag;
-    const assignment = (extraM[4] || '').trim();
+    const cleaned = extractLeadingHosFromAssignment(
+      extraM[4] || '',
+      (extraM[3] || '').trim() || fraInfo.hosTag
+    );
     job.regularSchedules.push({
       id: `${job.symbol}-r-${job.regularSchedules.length + 1}`,
       onDuty,
       daysLabel: dayOrHol,
       days: parseDaysExpression(dayOrHol),
-      hos,
-      assignment,
+      hos: cleaned.hos,
+      assignment: cleaned.assignment,
     });
     return;
   }

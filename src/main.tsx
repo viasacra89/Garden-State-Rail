@@ -73,12 +73,30 @@ if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' i
 }
 
 if (import.meta.env.PROD) {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    const hadInitialController = Boolean(navigator.serviceWorker.controller);
+    let reloadingForSwUpdate = false;
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadInitialController || reloadingForSwUpdate) return;
+      try {
+        const lastReloadAt = Number(sessionStorage.getItem('gs_rail_sw_reload_at') || '0');
+        if (Date.now() - lastReloadAt < 8000) return;
+        sessionStorage.setItem('gs_rail_sw_reload_at', String(Date.now()));
+      } catch {
+        // ignore sessionStorage access errors
+      }
+      reloadingForSwUpdate = true;
+      window.location.reload();
+    });
+  }
+
   registerSW({
     immediate: true,
     onRegisteredSW(_swUrl, registration) {
       if (!registration || typeof window === 'undefined') return;
       let lastCheckedAt = Date.now();
-      const UPDATE_THROTTLE_MS = 30 * 60 * 1000;
+      const UPDATE_THROTTLE_MS = 10 * 60 * 1000;
 
       const checkForUpdateIfOnline = (force = false) => {
         if (typeof navigator !== 'undefined' && !navigator.onLine) return;

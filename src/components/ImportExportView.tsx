@@ -27,24 +27,26 @@ import {
 } from '../hooks/useTimetableStore';
 import { MAX_ROSTER_FILES, SaveRosterPayload } from '../hooks/useRosterStore';
 import { RosterDocument } from '../types/roster';
-import { isSupportedUploadFile, isWordFile } from '../utils/uploadFileTypes';
+import { isSupportedUploadFile } from '../utils/uploadFileTypes';
 import {
-  computeTwoSundaysAfterDate,
-  extractBulletinExpirationIso,
+  extractUploadedBulletinFile,
+  extractUploadedCrewBoardFile,
+  extractUploadedRosterFile,
+  extractUploadedTimetableFile,
+} from '../utils/uploadedFileExtractor';
+import {
+  ROSTER_RAW_ENTRY_ID,
+  saveRawSourceFile,
+} from '../utils/rawFileStorage';
+import {
   extractBulletinNumber,
   formatBulletinLabel,
   isRevisedBulletinFilename,
-  parseBulletinCode,
   parseStrictBulletinFilename,
+  resolveBulletinEffectiveFromFilename,
   validateBulletinFilename,
 } from '../utils/bulletinNumber';
-import {
-  effectiveDateToIso,
-  isoDateToUs,
-  resolveEffectiveDate,
-} from '../utils/effectiveDate';
-import { detectCrewBoardDivision } from '../utils/crewboardParser';
-import { detectTimetableDivision } from '../utils/timetableParser';
+import { isoDateToUs } from '../utils/effectiveDate';
 
 const ACCEPTED_FILE_TYPES =
   '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -86,18 +88,18 @@ interface ImportExportViewProps {
     incoming: CrewJob[],
     mode: 'merge' | 'replace',
     newMeta?: Partial<CrewBoardMeta>,
-    options?: { replaceFileId?: string }
-  ) => void;
+    options?: { replaceFileId?: string; fileId?: string }
+  ) => string;
   onImportTimetable: (
     incoming: TimetableDataset,
     mode: 'merge' | 'replace',
     division?: DivisionId,
-    options?: { effectiveDate?: string; replaceFileId?: string }
-  ) => void;
+    options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
+  ) => string;
   onMergeBulletin: (
     entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
     options?: { replaceBulletinId?: string }
-  ) => MergeBulletinOutcome;
+  ) => { outcome: MergeBulletinOutcome; bulletinId?: string };
   onRemoveBulletin: (bulletinId: string) => void;
   onRemoveSourceFile: (source: DivisionId, fileId: string) => void;
   onRemoveTimetableFile: (source: DivisionId, fileId: string) => void;
@@ -187,92 +189,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   };
 
   const parseSingleBulletinFile = async (file: File) => {
-    const result = isWordFile(file)
-      ? await (await import('../utils/wordBrowserExtractor')).extractBulletinFromWordFile(
-          file,
-          (cur, total) => {
-            setPdfProgress({ cur, total });
-          }
-        )
-      : await (await import('../utils/pdfBrowserExtractor')).extractBulletinFromPdfFile(
-          file,
-          (cur, total) => {
-            setPdfProgress({ cur, total });
-          }
-        );
-
-    if (result.jobs.length === 0) {
-      return null;
-    }
-
-    const docHints = [
-      ...(result.documentHints || []),
-      result.division || '',
-      ...result.jobs.flatMap((j) => j.notes || []),
-    ].filter(Boolean);
-    const parsedABT =
-      parseStrictBulletinFilename(file.name) || parseBulletinCode(file.name, docHints);
-    const fallbackNum = parsedABT ? null : extractBulletinNumber(file.name, docHints);
-    const expiresDateIso = extractBulletinExpirationIso(file.name, docHints) || '';
-
-    let effectiveDate = '';
-    let effectiveIsoDate: string | null = null;
-    if (parsedABT) {
-      effectiveDate = parsedABT.effectiveDisplay;
-      effectiveIsoDate = parsedABT.effectiveIsoDate;
-    } else {
-      const rawDate = resolveEffectiveDate(file.name, result.effectiveDate);
-      const twoSun = rawDate ? computeTwoSundaysAfterDate(rawDate) : null;
-      if (twoSun) {
-        effectiveDate = twoSun.effectiveDisplay;
-        effectiveIsoDate = twoSun.effectiveIsoDate;
-      } else {
-        effectiveDate = rawDate;
-        effectiveIsoDate = effectiveDateToIso(rawDate);
-      }
-    }
-
-    const divUpper = (result.division || '').toUpperCase();
-    const fileUpper = file.name.toUpperCase();
-    const divisionHint: DivisionId | null =
-      divUpper.includes('NEWARK') || /\b(NWK|NEWARK)\b/.test(fileUpper)
-        ? 'newark'
-        : divUpper.includes('HOBOKEN') || /\b(HOB|HOBOKEN)\b/.test(fileUpper)
-          ? 'hoboken'
-          : null;
-
-    // Keep each entry's effective date from its Assignment Change / New Assignment line;
-    // only fall back to the Bulletin-level date when no date appeared on that line.
-    const jobsWithEffectiveDate = result.jobs.map((j) => {
-      const jobIso = j.effectiveIsoDate || effectiveDateToIso(j.effectiveDate) || effectiveIsoDate;
-      const jobEff = j.effectiveDate || (jobIso ? isoDateToUs(jobIso) : '') || effectiveDate;
-      return {
-        ...j,
-        effectiveDate: jobEff,
-        effectiveIsoDate: jobIso,
-      };
+    return extractUploadedBulletinFile(file, (cur, total) => {
+      setPdfProgress({ cur, total });
     });
-
-    return {
-      sourceFile: file.name,
-      bulletinCode: parsedABT ? parsedABT.code : null,
-      bulletinNumber: parsedABT ? parsedABT.sortNumber : fallbackNum,
-      isRevised: isRevisedBulletinFilename(file.name),
-      bulletinCodeInput: parsedABT
-        ? parsedABT.code
-        : fallbackNum !== null
-          ? String(fallbackNum)
-          : '',
-      effectiveDate,
-      effectiveIsoDate,
-      expiresDateIso,
-      divisionHint,
-      jobs: jobsWithEffectiveDate,
-      assignmentChangeCount: result.assignmentChangeCount,
-      newAssignmentCount: result.newAssignmentCount,
-      skippedCount: result.skippedCount,
-      totalPages: result.totalPages,
-    };
   };
 
   const handleBulletinFilesUpload = async (fileList: FileList | File[]) => {
@@ -355,8 +274,10 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setPdfProgress({ cur: 0, total: 1 });
 
     try {
-      const parsedItems: Array<NonNullable<Awaited<ReturnType<typeof parseSingleBulletinFile>>>> =
-        [];
+      const parsedItems: Array<{
+        parsed: NonNullable<Awaited<ReturnType<typeof parseSingleBulletinFile>>>;
+        file: File;
+      }> = [];
       let emptyCount = 0;
 
       for (let i = 0; i < validFiles.length; i++) {
@@ -370,13 +291,13 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           emptyCount += 1;
           continue;
         }
-        parsedItems.push(parsed);
+        parsedItems.push({ parsed, file: f });
       }
       if (clearEpochRef.current !== uploadEpoch) return;
 
       // Sort parsed bulletins strictly from lowest to highest (including bulletin numbers
       // discovered inside PDF/Word document headers), with revised after non-revised for the same week.
-      parsedItems.sort((a, b) =>
+      parsedItems.sort(({ parsed: a }, { parsed: b }) =>
         compareBulletinsAscending(
           {
             bulletinNumber: a.bulletinNumber,
@@ -408,7 +329,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       let singleExpiredLabel: string | null = null;
       let singleSupersededLabel: string | null = null;
 
-      for (const parsed of parsedItems) {
+      for (const { parsed, file } of parsedItems) {
         const label = formatBulletinLabel(
           parsed.bulletinNumber,
           parsed.sourceFile,
@@ -432,7 +353,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         const supersededInBatch =
           !parsed.isRevised &&
           parsedItems.some(
-            (other) =>
+            ({ parsed: other }) =>
               other !== parsed &&
               other.isRevised &&
               isSameBulletinWeek(
@@ -449,17 +370,24 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               )
           );
 
-        const outcome: MergeBulletinOutcome = supersededInBatch
-          ? 'superseded'
+        const mergeResult = supersededInBatch
+          ? { outcome: 'superseded' as MergeBulletinOutcome }
           : onMergeBulletin(payload);
 
-        if (outcome === 'expired') {
+        if (mergeResult.outcome === 'expired') {
           expiredCount += 1;
           if (validFiles.length === 1) singleExpiredLabel = label;
-        } else if (outcome === 'superseded') {
+        } else if (mergeResult.outcome === 'superseded') {
           supersededCount += 1;
           if (validFiles.length === 1) singleSupersededLabel = label;
         } else {
+          if (mergeResult.bulletinId && clearEpochRef.current === uploadEpoch) {
+            await saveRawSourceFile({
+              category: 'bulletin',
+              entryId: mergeResult.bulletinId,
+              file,
+            });
+          }
           mergedCount += 1;
           mergedLabels.push(label);
           if (validFiles.length === 1) {
@@ -468,12 +396,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               id: '',
               uploadedAt: '',
             });
-            const earliestJobEff = parsed.jobs.map((j) => j.effectiveDate).filter(Boolean)[0];
+            const cleanEff =
+              resolveBulletinEffectiveFromFilename(parsed.sourceFile).effectiveDate ||
+              (parsed.effectiveIsoDate ? isoDateToUs(parsed.effectiveIsoDate) : '') ||
+              parsed.effectiveDate;
             singleMergedSummary = {
               label,
               summary: formatBulletinActionSummary(parsed.jobs),
               inEffectNow,
-              effectiveDisplay: earliestJobEff || parsed.effectiveDate,
+              effectiveDisplay: cleanEff,
             };
           }
         }
@@ -484,7 +415,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           setStatusMessage(
             singleMergedSummary.inEffectNow
               ? `Merged ${singleMergedSummary.label} (${singleMergedSummary.summary}) into the Crew Board.`
-              : `Merged ${singleMergedSummary.label} (${singleMergedSummary.summary}) — takes effect ${singleMergedSummary.effectiveDisplay}.`
+              : singleMergedSummary.effectiveDisplay
+                ? `${singleMergedSummary.label} is Effective ${singleMergedSummary.effectiveDisplay} (${singleMergedSummary.summary}).`
+                : `Merged ${singleMergedSummary.label} (${singleMergedSummary.summary}) into the Crew Board.`
           );
           if (initialRejectionMsg) {
             setErrorMessage(initialRejectionMsg);
@@ -610,34 +543,19 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       let emptyCount = 0;
 
       for (const file of validFiles) {
-        const result = isWordFile(file)
-          ? await (await import('../utils/wordBrowserExtractor')).extractCrewBoardFromWordFile(
-              file,
-              (cur, total) => {
-                setPdfProgress({ cur, total });
-              }
-            )
-          : await (await import('../utils/pdfBrowserExtractor')).extractCrewBoardFromPdfFile(
-              file,
-              (cur, total) => {
-                setPdfProgress({ cur, total });
-              }
-            );
+        const result = await extractUploadedCrewBoardFile(file, (cur, total) => {
+          setPdfProgress({ cur, total });
+        });
         if (clearEpochRef.current !== uploadEpoch) return;
         if (result.jobs.length === 0) {
           emptyCount += 1;
           continue;
         }
 
-        const detectedDivision = detectCrewBoardDivision({
-          parsedDivision: result.division,
-          jobs: result.jobs,
-          fileName: file.name,
-        });
-        if (detectedDivision !== source) {
-          if (detectedDivision) {
+        if (result.detectedDivision !== source) {
+          if (result.detectedDivision) {
             rejectedMessages.push(
-              `"${file.name}" is a ${DIVISIONS[detectedDivision].shortLabel} Crew Board and cannot be uploaded to the ${DIVISIONS[source].shortLabel} Crew Board. Please upload it under ${DIVISIONS[detectedDivision].shortLabel} Crew Board.`
+              `"${file.name}" is a ${DIVISIONS[result.detectedDivision].shortLabel} Crew Board and cannot be uploaded to the ${DIVISIONS[source].shortLabel} Crew Board. Please upload it under ${DIVISIONS[result.detectedDivision].shortLabel} Crew Board.`
             );
           } else {
             rejectedMessages.push(
@@ -647,16 +565,21 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           continue;
         }
 
-        const rawEff = resolveEffectiveDate(file.name, result.effectiveDate);
-        const effIso = effectiveDateToIso(rawEff);
-        const effectiveDisplay = effIso ? isoDateToUs(effIso) : rawEff;
-
-        onImportSourceJobs(source, result.jobs, 'merge', {
+        const effectiveDisplay = result.effectiveDate;
+        const entryId = onImportSourceJobs(source, result.jobs, 'merge', {
           effectiveDate: effectiveDisplay,
           division: DIVISIONS[source].label,
           sourceFile: file.name,
           totalPages: result.totalPages || 0,
         });
+        if (clearEpochRef.current === uploadEpoch && entryId) {
+          await saveRawSourceFile({
+            category: 'crewboard',
+            division: source,
+            entryId,
+            file,
+          });
+        }
 
         savedSummaries.push(
           `${result.jobs.length} ${DIVISIONS[source].shortLabel} Crew Board jobs${
@@ -726,29 +649,16 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       let emptyCount = 0;
 
       for (const file of validFiles) {
-        const result = isWordFile(file)
-          ? await (await import('../utils/wordBrowserExtractor')).extractEmployeeScheduleFromWordFile(
-              file,
-              (cur, total) => {
-                setPdfProgress({ cur, total });
-              }
-            )
-          : await (await import('../utils/pdfBrowserExtractor')).extractEmployeeScheduleFromPdfFile(
-              file,
-              (cur, total) => {
-                setPdfProgress({ cur, total });
-              }
-            );
+        const extracted = await extractUploadedTimetableFile(file, (cur, total) => {
+          setPdfProgress({ cur, total });
+        });
         if (clearEpochRef.current !== uploadEpoch) return;
-        if (result.trains.length === 0 && result.yardMoves.length === 0) {
+        const { dataset, effectiveDisplay, detectedDivision } = extracted;
+        if (dataset.trains.length === 0 && dataset.yardMoves.length === 0) {
           emptyCount += 1;
           continue;
         }
 
-        const detectedDivision = detectTimetableDivision({
-          dataset: result,
-          fileName: file.name,
-        });
         if (detectedDivision !== source) {
           if (detectedDivision) {
             rejectedMessages.push(
@@ -762,22 +672,17 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           continue;
         }
 
-        const rawEff = resolveEffectiveDate(file.name, result.meta.effectiveDate);
-        const effIso = effectiveDateToIso(rawEff);
-        const effectiveDisplay = effIso ? isoDateToUs(effIso) : rawEff;
-
-        const dataset: TimetableDataset = {
-          ...result,
-          meta: {
-            ...result.meta,
-            effectiveDate: effectiveDisplay || result.meta.effectiveDate,
-            sourceFile: file.name,
-          },
-        };
-
-        onImportTimetable(dataset, 'merge', source, {
-          effectiveDate: effectiveDisplay || result.meta.effectiveDate,
+        const entryId = onImportTimetable(dataset, 'merge', source, {
+          effectiveDate: effectiveDisplay,
         });
+        if (clearEpochRef.current === uploadEpoch && entryId) {
+          await saveRawSourceFile({
+            category: 'timetable',
+            division: source,
+            entryId,
+            file,
+          });
+        }
 
         savedSummaries.push(
           `${dataset.trains.length} ${DIVISIONS[source].shortLabel} trains and ${dataset.yardMoves.length} yard/fuel moves${
@@ -849,19 +754,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setParsingRoster(true);
     setPdfProgress({ cur: 0, total: 1 });
     try {
-      const result = isWordFile(file)
-        ? await (await import('../utils/wordBrowserExtractor')).extractRosterFromWordFile(
-            file,
-            (cur, total) => {
-              setPdfProgress({ cur, total });
-            }
-          )
-        : await (await import('../utils/pdfBrowserExtractor')).extractRosterFromPdfFile(
-            file,
-            (cur, total) => {
-              setPdfProgress({ cur, total });
-            }
-          );
+      const result = await extractUploadedRosterFile(file, (cur, total) => {
+        setPdfProgress({ cur, total });
+      });
 
       if (clearEpochRef.current !== uploadEpoch) return;
 
@@ -878,6 +773,13 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         totalPages: result.totalPages,
         entries: result.entries,
       });
+      if (clearEpochRef.current === uploadEpoch) {
+        await saveRawSourceFile({
+          category: 'roster',
+          entryId: ROSTER_RAW_ENTRY_ID,
+          file,
+        });
+      }
 
       setStatusMessage(
         `Loaded Roster (${result.entries.length.toLocaleString()} ${result.entries.length === 1 ? 'employee' : 'employees'}) from ${file.name}.`
@@ -1216,10 +1118,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           highestActive.isRevised
         )
       : '';
-    const highestEffective =
-      highestActive?.effectiveDate ||
-      highestActive?.jobs.map((j) => j.effectiveDate).find(Boolean) ||
-      '';
+    const highestEffective = highestActive
+      ? resolveBulletinEffectiveFromFilename(highestActive.sourceFile).effectiveDate ||
+        (highestActive.effectiveIsoDate ? isoDateToUs(highestActive.effectiveIsoDate) : '') ||
+        highestActive.effectiveDate ||
+        ''
+      : '';
 
     return (
       <div
@@ -1256,7 +1160,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           {parsingBulletin
             ? `Reading ${bulletinBatchLabel ? `${bulletinBatchLabel} · ` : ''}section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
             : highestActive
-              ? `${bulletins.length} of ${MAX_BULLETINS} bulletins loaded · ${activeList.length > 0 ? 'Active' : 'Scheduled'}: ${highestLabel}${highestEffective ? ` · Effective ${highestEffective}` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`
+              ? `${bulletins.length} of ${MAX_BULLETINS} bulletins loaded · ${activeList.length > 0 ? 'Active' : 'Scheduled'}: ${highestLabel}${highestEffective ? ` is Effective ${highestEffective}` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`
               : `0 of ${MAX_BULLETINS} bulletins loaded · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
         </p>
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
@@ -1339,13 +1243,11 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                   b.bulletinCode,
                   b.isRevised
                 );
-                const jobEffDates = Array.from(
-                  new Set(b.jobs.map((j) => j.effectiveDate).filter(Boolean))
-                );
                 const effective =
-                  jobEffDates.length > 0
-                    ? jobEffDates.join(', ')
-                    : b.effectiveDate || resolveEffectiveDate(b.sourceFile, '');
+                  resolveBulletinEffectiveFromFilename(b.sourceFile).effectiveDate ||
+                  (b.effectiveIsoDate ? isoDateToUs(b.effectiveIsoDate) : '') ||
+                  b.effectiveDate ||
+                  '';
                 const inEffectNow = isBulletinAnyJobActiveAt(b);
                 const isHighestActive = b.id === highestActiveId;
                 const deleteKey = `bulletin-item-${b.id}`;
@@ -1363,6 +1265,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white">
                           {label}
+                          {effective ? ` is Effective ${effective}` : ''}
                         </span>
                         {isHighestActive ? (
                           <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
@@ -1375,7 +1278,6 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                         ) : null}
                         <span className="text-xs text-slate-500 dark:text-slate-400">
                           {formatBulletinActionSummary(b.jobs)}
-                          {effective ? ` · Effective ${effective}` : ''}
                           {b.expiresDate ? ` · Expires ${b.expiresDate}` : ''}
                         </span>
                       </div>

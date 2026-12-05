@@ -6,6 +6,11 @@ import {
   saveStoredRoster,
 } from '../utils/rosterStorage';
 import {
+  deleteRawSourceFile,
+  makeRawFileKey,
+  ROSTER_RAW_ENTRY_ID,
+} from '../utils/rawFileStorage';
+import {
   awaitPreloadedRoster,
   clearPreloadedRoster,
   getPreloadedRoster,
@@ -83,6 +88,7 @@ export function useRosterStore() {
     setRosterState(null);
     setIsLoading(false);
     void deleteStoredRoster();
+    void deleteRawSourceFile(makeRawFileKey('roster', ROSTER_RAW_ENTRY_ID));
   }, []);
 
   return {

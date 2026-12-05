@@ -1,5 +1,5 @@
 import { ALL_DAYS, CrewJob, DateOverride, DayCode, ResolvedDailySchedule } from '../types/schedule';
-import { canonicalizeHolidayName } from './crewboardParser';
+import { canonicalizeHolidayName, extractLeadingHosFromAssignment } from './crewboardParser';
 
 export function toISODate(date: Date): string {
   const y = date.getFullYear();
@@ -132,7 +132,7 @@ export function parseTimeToMinutes(timeStr: string): number {
 
 function parseDutyClockMinutes(timeStr?: string | null): number | null {
   if (!timeStr) return null;
-  const trimmed = timeStr.trim();
+  const trimmed = timeStr.trim().replace(/\b([ap])\.?\s*m\.?\b/gi, (_, ap: string) => `${ap.toUpperCase()}M`);
   if (!trimmed || trimmed === '—' || trimmed === '-') return null;
 
   const ampmMatch = trimmed.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
@@ -159,6 +159,13 @@ function parseDutyClockMinutes(timeStr?: string | null): number | null {
 
   return null;
 }
+
+export function hasValidDutyTime(timeStr?: string | null): boolean {
+  return parseDutyClockMinutes(timeStr) !== null;
+}
+
+export const INCOMPLETE_CREW_BOARD_MESSAGE =
+  'INCOMPLETE INFORMATION IN THE CREW BOARD OR BULLETIN';
 
 /**
  * Calculates the elapsed duty duration in minutes between On Duty and Off Duty times,
@@ -316,14 +323,16 @@ export function resolveJobForDate(
   // 1. Check user personal date override first
   const override = overrides.find((o) => o.date === dateStr && o.jobId === job.id);
   if (override) {
+    const rawAssign = override.assignment || (override.status === 'RELIEF' ? 'Personal Relief / Off' : '');
+    const cleaned = extractLeadingHosFromAssignment(rawAssign, override.hos || '');
     return {
       date: dateStr,
       dayCode,
       holidayName: detectedHoliday,
       status: override.status === 'RELIEF' ? 'RELIEF' : 'OVERRIDE',
       onDuty: override.onDuty || (override.status === 'RELIEF' ? '—' : ''),
-      hos: formatHosType(override.hos, job.fraHosType),
-      assignment: override.assignment || (override.status === 'RELIEF' ? 'Personal Relief / Off' : ''),
+      hos: formatHosType(cleaned.hos, job.fraHosType),
+      assignment: cleaned.assignment,
       matchedLabel: override.status === 'SWAPPED' ? 'Personal Swap' : 'Manual Override',
       note: override.note,
       override,
@@ -337,14 +346,15 @@ export function resolveJobForDate(
       (h) => canonicalizeHolidayName(h.holiday).toLowerCase() === canon
     );
     if (holRule) {
+      const cleaned = extractLeadingHosFromAssignment(holRule.assignment, holRule.hos);
       return {
         date: dateStr,
         dayCode,
         holidayName: detectedHoliday,
         status: 'HOLIDAY',
         onDuty: holRule.onDuty,
-        hos: formatHosType(holRule.hos, job.fraHosType),
-        assignment: holRule.assignment,
+        hos: formatHosType(cleaned.hos, job.fraHosType),
+        assignment: cleaned.assignment,
         matchedLabel: holRule.holiday,
       };
     }
@@ -367,14 +377,15 @@ export function resolveJobForDate(
   // 4. Match Regular Weekly Rule
   const regularMatch = job.regularSchedules.find((r) => r.days.includes(dayCode));
   if (regularMatch) {
+    const cleaned = extractLeadingHosFromAssignment(regularMatch.assignment, regularMatch.hos);
     return {
       date: dateStr,
       dayCode,
       holidayName: detectedHoliday,
       status: 'SCHEDULED',
       onDuty: regularMatch.onDuty,
-      hos: formatHosType(regularMatch.hos, job.fraHosType),
-      assignment: regularMatch.assignment,
+      hos: formatHosType(cleaned.hos, job.fraHosType),
+      assignment: cleaned.assignment,
       matchedLabel: regularMatch.daysLabel,
       note: detectedHoliday
         ? `${detectedHoliday} has no separate holiday override listed for this job — verify bulletin.`
@@ -452,7 +463,7 @@ export function isNonTrainDirectiveToken(token: string): boolean {
 }
 
 export function splitAssignmentTasks(assignment: string): string[] {
-  const trimmed = assignment.trim();
+  const trimmed = extractLeadingHosFromAssignment(assignment).assignment;
   if (!trimmed) return [];
   if (isProseYardInstruction(trimmed) || isSingleReportDirective(trimmed)) {
     return [trimmed];
@@ -464,7 +475,7 @@ export function splitAssignmentTasks(assignment: string): string[] {
 }
 
 export function parseAssignmentLegs(assignment: string): AssignmentTask[] {
-  const trimmed = assignment.trim();
+  const trimmed = extractLeadingHosFromAssignment(assignment).assignment;
   if (!trimmed) return [];
 
   if (isProseYardInstruction(trimmed)) {

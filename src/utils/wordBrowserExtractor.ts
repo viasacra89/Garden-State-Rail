@@ -6,6 +6,7 @@ import {
   parsePlainTextBulletin,
 } from './bulletinParser';
 import {
+  extractLeadingHosFromAssignment,
   HOLIDAY_EXPR_SRC,
   isHolidayLabel,
   matchTerminalHeading,
@@ -660,9 +661,20 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
           if (cells[0]) items.push({ x: colPositions5[0], y, str: cells[0] });
           if (cells[1]) items.push({ x: colPositions5[1], y, str: cells[1] });
           if (cells[2]) items.push({ x: colPositions5[2], y, str: cells[2] });
-          if (cells[3]) items.push({ x: colPositions5[3], y, str: normalizeHosToken(cells[3]) });
-          const assign = cells.slice(4).filter(Boolean).join(' ').trim();
-          if (assign) items.push({ x: colPositions5[4], y, str: assign });
+          const rawHosCell = cells[3] || '';
+          const rawAssign = cells.slice(4).filter(Boolean).join(' ').trim();
+          if (CREW_HOS_PARENS_RE.test(rawHosCell) || CREW_HOS_BARE_RE.test(rawHosCell)) {
+            items.push({ x: colPositions5[3], y, str: normalizeHosToken(rawHosCell) });
+            if (rawAssign) items.push({ x: colPositions5[4], y, str: rawAssign });
+          } else {
+            const cleaned = extractLeadingHosFromAssignment(rawAssign, rawHosCell);
+            if (cleaned.hos) {
+              items.push({ x: colPositions5[3], y, str: normalizeHosToken(cleaned.hos) });
+            }
+            if (cleaned.assignment) {
+              items.push({ x: colPositions5[4], y, str: cleaned.assignment });
+            }
+          }
           return;
         }
 
@@ -709,9 +721,22 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
             items.push({ x: 285, y, str: normalizeHosToken(val) });
             placed.add(3);
           } else if (placed.has(2) || placed.has(1)) {
-            items.push({ x: nextRightX, y, str: val });
-            nextRightX += 140;
-            placed.add(4);
+            if (!placed.has(3) && !placed.has(4)) {
+              const cleaned = extractLeadingHosFromAssignment(val);
+              if (cleaned.hos) {
+                items.push({ x: 285, y, str: normalizeHosToken(cleaned.hos) });
+                placed.add(3);
+              }
+              if (cleaned.assignment) {
+                items.push({ x: nextRightX, y, str: cleaned.assignment });
+                nextRightX += 140;
+                placed.add(4);
+              }
+            } else {
+              items.push({ x: nextRightX, y, str: val });
+              nextRightX += 140;
+              placed.add(4);
+            }
           } else if (insideJob && c >= 1) {
             items.push({ x: nextRightX, y, str: val });
             nextRightX += 140;
@@ -741,14 +766,15 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
         }
         // Re-parse role + rest on row y
         const mRoad = rest.match(
-          /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s+(\([0-9A-Za-z]+\)|1|2|2R1)\s+(.+)$/i
+          /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)(?:\s*(\([0-9A-Za-z]+\))|\s+(1|2|2R1))\s+(.+)$/i
         );
         if (mRoad && !isYardOrExtra) {
+          const cleaned = extractLeadingHosFromAssignment(mRoad[5], mRoad[3] || mRoad[4] || '');
           items.push({ x: 40, y, str: roleTok });
           items.push({ x: 120, y, str: mRoad[1].trim() });
           items.push({ x: 180, y, str: mRoad[2].trim() });
-          items.push({ x: 285, y, str: normalizeHosToken(mRoad[3]) });
-          items.push({ x: 340, y, str: mRoad[4].trim() });
+          items.push({ x: 285, y, str: normalizeHosToken(cleaned.hos) });
+          if (cleaned.assignment) items.push({ x: 340, y, str: cleaned.assignment });
           return;
         }
         items.push({ x: 40, y, str: roleTok });
@@ -758,7 +784,7 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
 
       // Case 2: Standard Road schedule line (with optional leading Symbol or Role, with or without HOS parens)
       const roadInline = line.match(
-        /^(?:([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+|CO|AC|TC|COND)\s+)?(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s+(\([0-9A-Za-z]+\)|1|2|2R1)\s+(.+)$/i
+        /^(?:([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+|CO|AC|TC|COND)\s+)?(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)(?:\s*(\([0-9A-Za-z]+\))|\s+(1|2|2R1))\s+(.+)$/i
       );
       if (roadInline && !isYardOrExtra) {
         if (roadInline[1]) {
@@ -766,10 +792,11 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
           items.push({ x: 40, y, str: lead });
           if (CREW_ROAD_SYM_RE.test(lead) || CREW_EXTRA_SYM_RE.test(lead)) insideJob = true;
         }
+        const cleaned = extractLeadingHosFromAssignment(roadInline[6], roadInline[4] || roadInline[5] || '');
         items.push({ x: 120, y, str: roadInline[2].trim() });
         items.push({ x: 180, y, str: roadInline[3].trim() });
-        items.push({ x: 285, y, str: normalizeHosToken(roadInline[4]) });
-        items.push({ x: 340, y, str: roadInline[5].trim() });
+        items.push({ x: 285, y, str: normalizeHosToken(cleaned.hos) });
+        if (cleaned.assignment) items.push({ x: 340, y, str: cleaned.assignment });
         return;
       }
 
@@ -789,7 +816,9 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
         items.push({ x: 120, y, str: yardOrExtraInline[2].trim() });
         items.push({ x: 180, y, str: yardOrExtraInline[3].trim() });
         if (yardOrExtraInline[4]?.trim()) {
-          items.push({ x: 340, y, str: yardOrExtraInline[4].trim() });
+          const cleaned = extractLeadingHosFromAssignment(yardOrExtraInline[4].trim());
+          if (cleaned.hos) items.push({ x: 285, y, str: normalizeHosToken(cleaned.hos) });
+          if (cleaned.assignment) items.push({ x: 340, y, str: cleaned.assignment });
         }
         return;
       }

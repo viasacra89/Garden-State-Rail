@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownUp,
   ChevronLeft,
   ChevronRight,
@@ -10,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ALL_DAYS,
   CrewJob,
   DIVISIONS,
   DivisionId,
@@ -24,6 +24,10 @@ import {
   OvertimeViewState,
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
+import {
+  hasValidDutyTime,
+  INCOMPLETE_CREW_BOARD_MESSAGE,
+} from '../utils/scheduleResolver';
 
 export {
   computeJobWeeklyOvertimeRows,
@@ -356,8 +360,26 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                             </span>
                           </div>
                           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 sm:hidden">
-                            {item.job.terminal || '—'} · {item.onDuty}
+                            {item.job.terminal || '—'} ·{' '}
+                            <span
+                              className={
+                                !hasValidDutyTime(item.onDuty)
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : ''
+                              }
+                            >
+                              {item.onDuty}
+                            </span>
                           </div>
+                          {item.hasIncompleteDutyTime && (
+                            <div
+                              role="alert"
+                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                            </div>
+                          )}
                         </td>
                         <td className="hidden px-3 py-3 text-slate-700 dark:text-slate-300 sm:table-cell">
                           {item.job.terminal || '—'}
@@ -365,7 +387,13 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                         <td className="px-3 py-3 font-mono text-xs text-slate-700 dark:text-slate-300">
                           {item.workingDaysLabel}
                         </td>
-                        <td className="hidden px-3 py-3 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 sm:table-cell">
+                        <td
+                          className={`hidden px-3 py-3 font-mono text-xs tabular-nums sm:table-cell ${
+                            !hasValidDutyTime(item.onDuty)
+                              ? 'font-semibold text-red-600 dark:text-red-400'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
                           {item.onDuty}
                         </td>
                         <td className="px-4 py-3 text-right">

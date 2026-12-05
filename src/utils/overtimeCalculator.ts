@@ -12,6 +12,7 @@ import {
   formatDurationMinutes,
   getPrimaryOnDutyTime,
   getWeekDates,
+  hasValidDutyTime,
   resolveJobForDate,
 } from './scheduleResolver';
 
@@ -26,6 +27,7 @@ export interface JobWeeklyOvertimeRow {
   overtimeFormatted: string;
   overtimeDaysCount: number;
   totalWorkedMinutes: number | null;
+  hasIncompleteDutyTime: boolean;
 }
 
 export interface OvertimeViewState {
@@ -57,6 +59,7 @@ export function computeJobWeeklyOvertimeRows(
     let overtimeDaysCount = 0;
     let totalWorked = 0;
     let countedDays = 0;
+    let hasMissingWeekDutyTime = false;
 
     for (const d of weekDates) {
       const dateJob = getJobForDate ? getJobForDate(job, d) : job;
@@ -73,6 +76,9 @@ export function computeJobWeeklyOvertimeRows(
         onDuty: row.onDuty,
         notes: dateJob.notes,
       });
+      if (!hasValidDutyTime(row.onDuty) || !hasValidDutyTime(offDuty)) {
+        hasMissingWeekDutyTime = true;
+      }
       const duration = calculateDurationMinutes(row.onDuty, offDuty);
       dailyDurations.push(duration);
       if (duration !== null && Number.isFinite(duration)) {
@@ -105,15 +111,25 @@ export function computeJobWeeklyOvertimeRows(
       if (labels.length > 0) workingDaysLabel = labels.join(' ');
     }
 
+    const primaryOnDuty = getPrimaryOnDutyTime(job);
+    const hasMissingRuleOnDuty = job.regularSchedules.some((r) => !hasValidDutyTime(r.onDuty));
+    const hasNoSchedules = job.regularSchedules.length === 0 && job.holidaySchedules.length === 0;
+    const hasIncompleteDutyTime =
+      hasNoSchedules ||
+      !hasValidDutyTime(primaryOnDuty) ||
+      hasMissingRuleOnDuty ||
+      hasMissingWeekDutyTime;
+
     return {
       job,
       division: job.division === 'newark' ? 'newark' : 'hoboken',
       workingDaysLabel,
-      onDuty: getPrimaryOnDutyTime(job),
+      onDuty: primaryOnDuty,
       overtimeMinutes,
       overtimeFormatted: formatDurationMinutes(overtimeMinutes),
       overtimeDaysCount,
       totalWorkedMinutes: countedDays > 0 ? totalWorked : null,
+      hasIncompleteDutyTime,
     };
   });
 }

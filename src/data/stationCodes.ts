@@ -44,6 +44,7 @@ export const NJ_TRANSIT_STATION_CODES: StationCodeEntry[] = [
   { code: 'BV', station: 'Bernardsville', lines: ['Gladstone Branch'], division: 'Hoboken' },
   { code: 'BM', station: 'Bloomfield', lines: ['Montclair-Boonton'], division: 'Hoboken' },
   { code: 'BN', station: 'Boonton', lines: ['Montclair-Boonton'], division: 'Hoboken' },
+  { code: 'BB', station: 'Bound Brook', lines: ['Raritan Valley'], division: 'Newark' },
   { code: 'BK', station: 'Bound Brook', lines: ['Raritan Valley'], division: 'Newark' },
   { code: 'BB', station: 'Bradley Beach', lines: ['North Jersey Coast'], division: 'Newark' },
   { code: 'BU', station: 'Brick Church', lines: ['Morristown Line'], division: 'Hoboken' },

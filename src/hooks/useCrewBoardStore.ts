@@ -10,15 +10,19 @@ import {
   DivisionId,
 } from '../types/schedule';
 import {
-  computeTwoSundaysAfterDate,
   extractBulletinExpirationIso,
   isBulletinInEffectAt,
   isBulletinInEffectOnDate,
   isBulletinNoLongerInEffect,
   isRevisedBulletinFilename,
   parseBulletinCode,
+  resolveBulletinEffectiveFromFilename,
 } from '../utils/bulletinNumber';
-import { formatDaysLabel, normalizeJobTerminal } from '../utils/crewboardParser';
+import {
+  extractLeadingHosFromAssignment,
+  formatDaysLabel,
+  normalizeJobTerminal,
+} from '../utils/crewboardParser';
 import {
   effectiveDateToIso,
   getBaseFileName,
@@ -27,6 +31,12 @@ import {
   resolveEffectiveDate,
 } from '../utils/effectiveDate';
 import { idbDelete, idbSet } from '../utils/idbStorage';
+import {
+  deleteRawSourceFile,
+  deleteRawSourceFilesByPrefix,
+  makeRawFileKey,
+  pruneRawSourceFilesByCategories,
+} from '../utils/rawFileStorage';
 import {
   awaitPreloadedCrewBoard,
   clearPreloadedCrewBoard,
@@ -62,7 +72,7 @@ const POOLED_DB_IDB_KEY = 'njt_crewboard_pooled_db_v2';
 const POOLED_DB_EMPTY_FLAG_KEY = 'njt_crewboard_empty_v2';
 const POOLED_DB_PERSISTED_FLAG_KEY = 'njt_crewboard_persisted_v2';
 const CREWBOARD_CLEAN_RESET_KEY = 'njt_crewboard_clean_reset_v1';
-const CREWBOARD_SCHEMA_VERSION = 1;
+const CREWBOARD_SCHEMA_VERSION = 2;
 
 // Legacy split storage keys (migrated automatically into the single pooled database)
 const LEGACY_SOURCE_KEYS: Record<DivisionId, { JOBS: string; META: string }> = {
@@ -292,6 +302,31 @@ function sanitizeJobReliefDays(job: CrewJob): CrewJob {
   return job;
 }
 
+function sanitizeJobSchedules(job: CrewJob): CrewJob {
+  const base = sanitizeJobReliefDays(job);
+  let changed = base !== job;
+
+  const regularSchedules = (base.regularSchedules || []).map((r) => {
+    const cleaned = extractLeadingHosFromAssignment(r.assignment, r.hos);
+    if (cleaned.assignment !== r.assignment || cleaned.hos !== r.hos) {
+      changed = true;
+      return { ...r, hos: cleaned.hos, assignment: cleaned.assignment };
+    }
+    return r;
+  });
+
+  const holidaySchedules = (base.holidaySchedules || []).map((h) => {
+    const cleaned = extractLeadingHosFromAssignment(h.assignment, h.hos);
+    if (cleaned.assignment !== h.assignment || cleaned.hos !== h.hos) {
+      changed = true;
+      return { ...h, hos: cleaned.hos, assignment: cleaned.assignment };
+    }
+    return h;
+  });
+
+  return changed ? { ...base, regularSchedules, holidaySchedules } : base;
+}
+
 function normalizeCrewBoardFileEntry(
   entry: CrewBoardFileEntry,
   division: DivisionId
@@ -311,7 +346,7 @@ function normalizeCrewBoardFileEntry(
     effectiveDate,
     effectiveIsoDate,
     jobs: tagJobsWithDivision(entry.jobs || [], division).map((j) =>
-      sanitizeJobReliefDays({
+      sanitizeJobSchedules({
         ...j,
         terminal: normalizeJobTerminal(j.symbol, j.terminal, j.category, division),
         effectiveDate: effectiveDate || j.effectiveDate,
@@ -322,22 +357,30 @@ function normalizeCrewBoardFileEntry(
 
 function normalizeBulletinEntry(entry: CrewBulletinEntry): CrewBulletinEntry {
   const isRevised = entry.isRevised ?? isRevisedBulletinFilename(entry.sourceFile);
+  const fromFilename = resolveBulletinEffectiveFromFilename(entry.sourceFile);
   const parsedCode =
-    (entry.bulletinCode ? parseBulletinCode(entry.bulletinCode) : null) ||
-    parseBulletinCode(entry.sourceFile);
+    fromFilename.parsedCode ||
+    (entry.bulletinCode ? parseBulletinCode(entry.bulletinCode) : null);
 
   const expiresIsoDate =
+    extractBulletinExpirationIso(entry.sourceFile) ||
     entry.expiresIsoDate ||
     effectiveDateToIso(entry.expiresDate) ||
-    extractBulletinExpirationIso(
-      entry.sourceFile,
-      (entry.jobs || []).flatMap((j) => j.notes || [])
-    );
+    null;
   const expiresDate = expiresIsoDate ? isoDateToUs(expiresIsoDate) : entry.expiresDate || null;
 
-  const normalizedJobs = (entry.jobs || []).map((j) => {
-    const jobEffIso = j.effectiveIsoDate || effectiveDateToIso(j.effectiveDate) || null;
-    return sanitizeJobReliefDays({
+  const canonicalIso =
+    fromFilename.effectiveIsoDate ||
+    parsedCode?.effectiveIsoDate ||
+    entry.effectiveIsoDate ||
+    null;
+  const canonicalDisplay =
+    fromFilename.effectiveDate ||
+    parsedCode?.effectiveDisplay ||
+    (canonicalIso ? isoDateToUs(canonicalIso) : entry.effectiveDate || '');
+
+  const normalizedJobs = (entry.jobs || []).map((j) =>
+    sanitizeJobSchedules({
       ...j,
       terminal: normalizeJobTerminal(
         j.symbol,
@@ -345,10 +388,10 @@ function normalizeBulletinEntry(entry: CrewBulletinEntry): CrewBulletinEntry {
         j.category,
         j.division || entry.divisionHint || undefined
       ),
-      effectiveIsoDate: jobEffIso,
-      effectiveDate: j.effectiveDate || (jobEffIso ? isoDateToUs(jobEffIso) : ''),
-    });
-  });
+      effectiveIsoDate: canonicalIso,
+      effectiveDate: canonicalDisplay,
+    })
+  );
 
   if (parsedCode) {
     return {
@@ -357,53 +400,37 @@ function normalizeBulletinEntry(entry: CrewBulletinEntry): CrewBulletinEntry {
       jobs: normalizedJobs,
       bulletinCode: parsedCode.code,
       bulletinNumber: parsedCode.sortNumber,
-      effectiveIsoDate: parsedCode.effectiveIsoDate,
-      effectiveDate: parsedCode.effectiveDisplay,
+      effectiveIsoDate: canonicalIso,
+      effectiveDate: canonicalDisplay,
       expiresIsoDate,
       expiresDate,
     };
-  }
-
-  if (!entry.effectiveIsoDate && entry.effectiveDate) {
-    const baseDate = resolveEffectiveDate(entry.sourceFile, entry.effectiveDate);
-    const twoSun = baseDate ? computeTwoSundaysAfterDate(baseDate) : null;
-    if (twoSun) {
-      return {
-        ...entry,
-        isRevised,
-        jobs: normalizedJobs,
-        effectiveIsoDate: twoSun.effectiveIsoDate,
-        effectiveDate: twoSun.effectiveDisplay,
-        expiresIsoDate,
-        expiresDate,
-      };
-    }
   }
 
   return {
     ...entry,
     isRevised,
     jobs: normalizedJobs,
+    effectiveIsoDate: canonicalIso,
+    effectiveDate: canonicalDisplay,
     expiresIsoDate,
     expiresDate,
   };
 }
 
 /**
- * Resolves the effective ISO date for an individual Bulletin job, preferring
- * the date on its Assignment Change / New Assignment line and falling back
- * to the Bulletin's own A-BT effective date.
+ * Resolves the effective ISO date for an individual Bulletin job strictly from
+ * the Bulletin's filename (falling back to the Bulletin entry's effectiveIsoDate).
  */
 export function getBulletinJobEffectiveIso(
-  job: CrewJob,
+  _job: CrewJob,
   bulletin: CrewBulletinEntry
 ): string | null {
-  return (
-    job.effectiveIsoDate ||
-    effectiveDateToIso(job.effectiveDate) ||
-    bulletin.effectiveIsoDate ||
-    null
-  );
+  const fromFilename = resolveBulletinEffectiveFromFilename(bulletin.sourceFile);
+  if (fromFilename.effectiveIsoDate) {
+    return fromFilename.effectiveIsoDate;
+  }
+  return bulletin.effectiveIsoDate || null;
 }
 
 /**
@@ -533,7 +560,7 @@ export function applyBulletinMerge(
   entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
   todayIso: string,
   options?: { replaceBulletinId?: string }
-): { outcome: MergeBulletinOutcome; bulletins: CrewBulletinEntry[] } {
+): { outcome: MergeBulletinOutcome; bulletins: CrewBulletinEntry[]; bulletinId?: string } {
   const now = new Date().toISOString();
   const draft: CrewBulletinEntry = normalizeBulletinEntry({
     ...entry,
@@ -583,7 +610,7 @@ export function applyBulletinMerge(
     nextBulletins = nextBulletins.slice(-MAX_BULLETINS);
   }
 
-  return { outcome: 'merged', bulletins: nextBulletins };
+  return { outcome: 'merged', bulletins: nextBulletins, bulletinId: normalizedEntry.id };
 }
 
 /**
@@ -703,7 +730,7 @@ export function computeEffectivePooledJobs(
         const hasIncomingSchedules =
           (rawJob.regularSchedules && rawJob.regularSchedules.length > 0) ||
           (rawJob.holidaySchedules && rawJob.holidaySchedules.length > 0);
-        const merged: CrewJob = sanitizeJobReliefDays({
+        const merged: CrewJob = sanitizeJobSchedules({
           ...rawJob,
           id: matchedExisting.id,
           division: resolvedDivision,
@@ -1260,6 +1287,22 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     persistPooledDbSnapshot(pooledDb);
   }, [pooledDb]);
 
+  // Keep raw source binary storage synchronized with active Crew Board files & Bulletins
+  useEffect(() => {
+    if (!hasHydratedIdbRef.current || isLoading) return;
+    const activeKeys = new Set<string>();
+    pooledDb.files.hoboken.forEach((f) =>
+      activeKeys.add(makeRawFileKey('crewboard', f.id, 'hoboken'))
+    );
+    pooledDb.files.newark.forEach((f) =>
+      activeKeys.add(makeRawFileKey('crewboard', f.id, 'newark'))
+    );
+    pooledDb.bulletins.forEach((b) =>
+      activeKeys.add(makeRawFileKey('bulletin', b.id))
+    );
+    void pruneRawSourceFilesByCategories(['crewboard', 'bulletin'], activeKeys);
+  }, [isLoading, pooledDb.files, pooledDb.bulletins]);
+
   useEffect(() => {
     try {
       if (pinnedMyJobId) {
@@ -1439,8 +1482,8 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
       incoming: CrewJob[],
       _mode: 'merge' | 'replace',
       newMeta?: Partial<CrewBoardMeta>,
-      options?: { replaceFileId?: string }
-    ) => {
+      options?: { replaceFileId?: string; fileId?: string }
+    ): string => {
       const nowIso = new Date().toISOString();
       const sourceFile = getBaseFileName(newMeta?.sourceFile) || `${DIVISIONS[source].shortLabel} Crew Board`;
       const resolvedEff = newMeta?.effectiveDate
@@ -1453,10 +1496,13 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         effectiveDate: effectiveDate || j.effectiveDate,
         updatedAt: nowIso,
       }));
+      const entryId =
+        options?.fileId ||
+        `cb_${source}_${effectiveIsoDate || 'undated'}_${Date.now()}`;
 
       const entry: CrewBoardFileEntry = normalizeCrewBoardFileEntry(
         {
-          id: `cb_${source}_${effectiveIsoDate || 'undated'}_${Date.now()}`,
+          id: entryId,
           division: source,
           sourceFile,
           effectiveDate,
@@ -1490,6 +1536,8 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
           [source]: prev[source] || tagged[0].id,
         }));
       }
+
+      return entryId;
     },
     []
   );
@@ -1497,6 +1545,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const removeSourceFile = useCallback((source: DivisionId, fileId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    void deleteRawSourceFile(makeRawFileKey('crewboard', fileId, source));
     setPooledDb((prev) => ({
       ...prev,
       schemaVersion: CREWBOARD_SCHEMA_VERSION,
@@ -1523,7 +1572,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     (
       entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
       options?: { replaceBulletinId?: string }
-    ): MergeBulletinOutcome => {
+    ): { outcome: MergeBulletinOutcome; bulletinId?: string } => {
       const checkResult = applyBulletinMerge(
         pooledDb.bulletins,
         pooledDb.files,
@@ -1532,7 +1581,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         options
       );
       if (checkResult.outcome === 'expired' || checkResult.outcome === 'superseded') {
-        return checkResult.outcome;
+        return { outcome: checkResult.outcome };
       }
 
       mutationSeqRef.current += 1;
@@ -1549,7 +1598,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         };
       });
 
-      return 'merged';
+      return { outcome: 'merged', bulletinId: checkResult.bulletinId };
     },
     [pooledDb.bulletins, pooledDb.files, todayIso]
   );
@@ -1557,6 +1606,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const removeBulletin = useCallback((bulletinId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    void deleteRawSourceFile(makeRawFileKey('bulletin', bulletinId));
     setPooledDb((prev) => ({
       ...prev,
       schemaVersion: CREWBOARD_SCHEMA_VERSION,
@@ -1564,9 +1614,34 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     }));
   }, []);
 
+  const reprocessAllEntries = useCallback(() => {
+    mutationSeqRef.current += 1;
+    hasHydratedIdbRef.current = true;
+    const refToday = getLocalTodayIso();
+    setPooledDb((prev) => {
+      const files: Record<DivisionId, CrewBoardFileEntry[]> = {
+        hoboken: prev.files.hoboken
+          .map((f) => normalizeCrewBoardFileEntry(f, 'hoboken'))
+          .sort(compareDatedFilesDescending)
+          .slice(0, MAX_CREWBOARD_FILES_PER_DIVISION),
+        newark: prev.files.newark
+          .map((f) => normalizeCrewBoardFileEntry(f, 'newark'))
+          .sort(compareDatedFilesDescending)
+          .slice(0, MAX_CREWBOARD_FILES_PER_DIVISION),
+      };
+      const normalizedBulletins = prev.bulletins.map((b) => normalizeBulletinEntry(b));
+      return {
+        schemaVersion: CREWBOARD_SCHEMA_VERSION,
+        files,
+        bulletins: pruneExpiredBulletins(normalizedBulletins, files, refToday),
+      };
+    });
+  }, []);
+
   const clearSource = useCallback((source: DivisionId) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    void deleteRawSourceFilesByPrefix(`crewboard:${source}:`);
     setPooledDb((prev) => ({
       ...prev,
       schemaVersion: CREWBOARD_SCHEMA_VERSION,
@@ -1592,6 +1667,8 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     hasHydratedIdbRef.current = true;
     lastPersistedDbRef.current = EMPTY_POOLED_DB;
     persistPooledDbSnapshot(EMPTY_POOLED_DB);
+    void deleteRawSourceFilesByPrefix('crewboard:');
+    void deleteRawSourceFilesByPrefix('bulletin:');
     setPooledDb(EMPTY_POOLED_DB);
     setSelectedJobByDivision({ hoboken: '', newark: '' });
     setPinnedMyJobId(null);
@@ -1671,6 +1748,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     isBulletinOutOfEffect,
     mergeBulletin,
     removeBulletin,
+    reprocessAllEntries,
     clearSource,
     clearAllSources,
     resetSource,

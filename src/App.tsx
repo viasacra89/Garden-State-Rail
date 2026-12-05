@@ -2,16 +2,19 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   BookOpen,
   Calendar,
+  CheckCircle2,
   DollarSign,
   FolderSync,
   MapPin,
   Menu,
+  RefreshCw,
   Route,
   Star,
   TrainFront,
   Users,
   X,
 } from 'lucide-react';
+import { ChangelogModal } from './components/ChangelogModal';
 import { ImportExportView } from './components/ImportExportView';
 import { InstructionsView } from './components/InstructionsView';
 import { JobDetailDrawer } from './components/JobDetailDrawer';
@@ -46,6 +49,13 @@ import {
   saveThemeColorPrefs,
   ThemeColorPrefs,
 } from './utils/themeColors';
+import { clearAllRawSourceFiles } from './utils/rawFileStorage';
+import {
+  checkNeedsVersionFileReload,
+  CURRENT_APP_VERSION,
+  reloadAllFilesForNewVersion,
+  VersionReloadProgress,
+} from './utils/versionReload';
 
 type ActiveTab =
   | 'schedule'
@@ -205,6 +215,13 @@ export default function App() {
   );
 
   const [detailJobId, setDetailJobId] = useState<string | null>(null);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [versionReloadProgress, setVersionReloadProgress] =
+    useState<VersionReloadProgress | null>(null);
+  const [versionReloadNotice, setVersionReloadNotice] = useState<string | null>(null);
+  const versionReloadDoneRef = useRef(false);
+  const versionReloadRunningRef = useRef(false);
+  const versionReloadEpochRef = useRef(0);
   const mobileNavRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -473,12 +490,93 @@ export default function App() {
   );
 
   const handleClearAllUploads = useCallback(() => {
+    versionReloadEpochRef.current += 1;
+    setVersionReloadProgress(null);
+    setVersionReloadNotice(null);
     store.clearAllSources();
     timetable.clearAllTimetable();
     rosterStore.clearRoster();
+    void clearAllRawSourceFiles();
     setDetailJobId(null);
     setOvertimeViewState(DEFAULT_OVERTIME_VIEW_STATE);
   }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster]);
+
+  useEffect(() => {
+    if (store.isLoading || timetable.isLoading || rosterStore.isLoading) return;
+    if (versionReloadDoneRef.current || versionReloadRunningRef.current) return;
+
+    const hasLoadedFiles =
+      store.sources.hoboken.files.length > 0 ||
+      store.sources.newark.files.length > 0 ||
+      timetable.sources.hoboken.files.length > 0 ||
+      timetable.sources.newark.files.length > 0 ||
+      store.bulletins.length > 0 ||
+      Boolean(rosterStore.roster);
+
+    const versionCheck = checkNeedsVersionFileReload(hasLoadedFiles);
+    if (!versionCheck.needsReload) {
+      versionReloadDoneRef.current = true;
+      return;
+    }
+
+    versionReloadRunningRef.current = true;
+    const startEpoch = versionReloadEpochRef.current;
+    let cancelled = false;
+
+    void reloadAllFilesForNewVersion({
+      isAborted: () => cancelled || versionReloadEpochRef.current !== startEpoch,
+      importSourceJobs: store.importSourceJobs,
+      importTimetable: timetable.importTimetable,
+      mergeBulletin: store.mergeBulletin,
+      saveRoster: rosterStore.setRoster,
+      reprocessCrewBoardEntries: store.reprocessAllEntries,
+      reprocessTimetableEntries: timetable.reprocessAllEntries,
+      onProgress: (progress) => {
+        if (!cancelled && versionReloadEpochRef.current === startEpoch) {
+          setVersionReloadProgress(progress);
+        }
+      },
+    }).then((result) => {
+      versionReloadRunningRef.current = false;
+      if (cancelled || versionReloadEpochRef.current !== startEpoch) return;
+      versionReloadDoneRef.current = true;
+      setVersionReloadProgress(null);
+      if (!result.aborted && result.reloadedCount > 0) {
+        setVersionReloadNotice(
+          `Updated to Version ${CURRENT_APP_VERSION} — reloaded ${result.reloadedCount} ${
+            result.reloadedCount === 1 ? 'file' : 'files'
+          }.`
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      versionReloadRunningRef.current = false;
+    };
+  }, [
+    store.isLoading,
+    timetable.isLoading,
+    rosterStore.isLoading,
+    store.sources.hoboken.files.length,
+    store.sources.newark.files.length,
+    timetable.sources.hoboken.files.length,
+    timetable.sources.newark.files.length,
+    store.bulletins.length,
+    rosterStore.roster,
+    store.importSourceJobs,
+    timetable.importTimetable,
+    store.mergeBulletin,
+    rosterStore.setRoster,
+    store.reprocessAllEntries,
+    timetable.reprocessAllEntries,
+  ]);
+
+  useEffect(() => {
+    if (!versionReloadNotice) return;
+    const timer = window.setTimeout(() => setVersionReloadNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [versionReloadNotice]);
 
   useLayoutEffect(() => {
     const targetY = scrollPositionsRef.current[activeTab] ?? 0;
@@ -825,9 +923,17 @@ export default function App() {
           </button>
 
           <div className="pt-1.5 text-center">
-            <p className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
-              Version 1.0.5 · viasacra89
-            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                setChangelogOpen(true);
+              }}
+              aria-haspopup="dialog"
+              className="rounded px-2 py-0.5 font-mono text-[11px] text-slate-400 underline-offset-2 transition-colors hover:text-slate-700 hover:underline dark:text-slate-500 dark:hover:text-slate-300"
+            >
+              Version {CURRENT_APP_VERSION} · Changelogs
+            </button>
             <p className="mt-1 px-1 text-[10px] leading-tight text-slate-400 dark:text-slate-500">
               Not affiliated with, endorsed by, or connected to NJ Transit
             </p>
@@ -887,6 +993,42 @@ export default function App() {
 
         {/* Active View Canvas */}
         <main className="pl-safe pr-safe mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-6 lg:pb-6">
+          {versionReloadProgress && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-4 flex items-center gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-800 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200"
+            >
+              <RefreshCw className="h-4 w-4 shrink-0 animate-spin" />
+              <span className="truncate">
+                Updating to Version {CURRENT_APP_VERSION} — reloading file{' '}
+                {versionReloadProgress.current} of {versionReloadProgress.total} (
+                {versionReloadProgress.fileName})...
+              </span>
+            </div>
+          )}
+
+          {!versionReloadProgress && versionReloadNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span className="truncate">{versionReloadNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVersionReloadNotice(null)}
+                aria-label="Dismiss version update notice"
+                className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {visitedTabs.schedule && (
             <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
               <MyScheduleView
@@ -1071,6 +1213,7 @@ export default function App() {
         </div>
       </nav>
 
+      <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
       <OfflineIndicator />
     </div>
   );

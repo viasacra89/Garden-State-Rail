@@ -9,17 +9,23 @@ import {
 } from '../types/schedule';
 import {
   canonicalizeHolidayName,
+  extractLeadingHosFromAssignment,
   formatDaysLabel,
   HOLIDAY_EXPR_SRC,
   inferTerminalFromSymbol,
   isHolidayLabel,
   matchTerminalHeading,
+  normalizeColumnarFields,
   normalizeTime,
   parseDaysExpression,
   PdfPageInput,
   PdfTextItem,
 } from './crewboardParser';
-import { effectiveDateToIso, isoDateToUs, resolveEffectiveDate } from './effectiveDate';
+import {
+  effectiveDateToIso,
+  extractDatePreferringEffectiveMarker,
+  isoDateToUs,
+} from './effectiveDate';
 
 export interface BulletinLineMarker {
   action: BulletinActionType;
@@ -80,10 +86,10 @@ export function extractEffectiveDateFromMarkerLine(line: string): {
   effectiveIsoDate: string | null;
 } {
   const withoutCode = line.replace(/(?:^|[^0-9a-zA-Z])\d{1,2}-(?:\d{2}|\d{4})T(?=$|[^0-9a-zA-Z])/gi, ' ');
-  const resolved = resolveEffectiveDate('', withoutCode);
-  const iso = effectiveDateToIso(resolved);
+  const extracted = extractDatePreferringEffectiveMarker(withoutCode);
+  const iso = effectiveDateToIso(extracted);
   return {
-    effectiveDate: iso ? isoDateToUs(iso) : resolved,
+    effectiveDate: iso ? isoDateToUs(iso) : '',
     effectiveIsoDate: iso,
   };
 }
@@ -301,6 +307,16 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         }
       }
     }
+    currentJob.regularSchedules.forEach((r) => {
+      const cleaned = extractLeadingHosFromAssignment(r.assignment, r.hos);
+      r.hos = cleaned.hos;
+      r.assignment = cleaned.assignment;
+    });
+    currentJob.holidaySchedules.forEach((h) => {
+      const cleaned = extractLeadingHosFromAssignment(h.assignment, h.hos);
+      h.hos = cleaned.hos;
+      h.assignment = cleaned.assignment;
+    });
     if (currentJob.holidaySchedules.length > 0) {
       const fallbackAssign =
         currentJob.holidaySchedules.find((h) => h.assignment.trim())?.assignment.trim() ||
@@ -471,7 +487,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         holidaySchedules: [],
         fraHosType: '',
         notes: [],
-        effectiveDate: fallbackEffectiveDate,
+        effectiveDate: '',
         sourcePage: r.pageNumber,
       };
       // Inline marker on the same line as the symbol overrides any section header
@@ -562,17 +578,22 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     if (colOnDuty && TIME_RE.test(colOnDuty) && colDays.trim()) {
       inReliefContinuation = false;
       const onDuty = normalizeTime(colOnDuty);
-      const hos = (HOS_RE.test(colHos) ? colHos : colHos.trim()) || fraInfo.hosTag;
-      const assignment = cleanColAssign
+      const rawAssignClean = cleanColAssign
         .replace(/\uFFFD/g, '-')
         .replace(ASSIGNMENT_CHANGE_RE, '')
         .replace(NEW_ASSIGNMENT_RE, '')
         .trim();
+      const { daysText, hos, assignment } = normalizeColumnarFields({
+        colDays,
+        colHos,
+        colAssign: rawAssignClean,
+        fraHosTag: fraInfo.hosTag,
+      });
 
-      if (isHolidayLabel(colDays)) {
+      if (isHolidayLabel(daysText)) {
         const rule: HolidayRule = {
           id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
-          holiday: canonicalizeHolidayName(colDays),
+          holiday: canonicalizeHolidayName(daysText),
           onDuty,
           hos,
           assignment,
@@ -580,11 +601,11 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         currentJob.holidaySchedules.push(rule);
         lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
       } else {
-        const days = parseDaysExpression(colDays);
+        const days = parseDaysExpression(daysText);
         const rule: ScheduleRule = {
           id: `${currentJob.symbol}-r-${currentJob.regularSchedules.length + 1}`,
           onDuty,
-          daysLabel: colDays.trim(),
+          daysLabel: daysText,
           days,
           hos,
           assignment,
@@ -602,24 +623,24 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       .trim();
 
     const inlineWithHos = strippedLine.match(
-      /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s+(\([0-9A-Za-z]+\))\s+(.+)$/i
+      /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s*(\([0-9A-Za-z]+\))\s+(.+)$/i
     );
     if (inlineWithHos) {
       const onDuty = normalizeTime(inlineWithHos[1]);
       const dayOrHol = inlineWithHos[2].trim();
-      const hos = inlineWithHos[3].trim();
-      const assignment = inlineWithHos[4]
+      const rawAssign = inlineWithHos[4]
         .replace(/\uFFFD/g, '-')
         .replace(ASSIGNMENT_CHANGE_RE, '')
         .replace(NEW_ASSIGNMENT_RE, '')
         .trim();
+      const cleaned = extractLeadingHosFromAssignment(rawAssign, inlineWithHos[3].trim());
       if (isHolidayLabel(dayOrHol)) {
         currentJob.holidaySchedules.push({
           id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
           holiday: canonicalizeHolidayName(dayOrHol),
           onDuty,
-          hos,
-          assignment,
+          hos: cleaned.hos,
+          assignment: cleaned.assignment,
         });
         lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
       } else {
@@ -628,8 +649,8 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
           onDuty,
           daysLabel: dayOrHol,
           days: parseDaysExpression(dayOrHol),
-          hos,
-          assignment,
+          hos: cleaned.hos,
+          assignment: cleaned.assignment,
         });
         lastTarget = { type: 'regular', index: currentJob.regularSchedules.length - 1 };
       }
@@ -645,18 +666,19 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     if (inlineNoHos) {
       const onDuty = normalizeTime(inlineNoHos[1]);
       const dayOrHol = inlineNoHos[2].trim();
-      const assignment = (inlineNoHos[3] || '')
+      const rawAssign = (inlineNoHos[3] || '')
         .replace(/\uFFFD/g, '-')
         .replace(ASSIGNMENT_CHANGE_RE, '')
         .replace(NEW_ASSIGNMENT_RE, '')
         .trim();
+      const cleaned = extractLeadingHosFromAssignment(rawAssign, fraInfo.hosTag);
       if (isHolidayLabel(dayOrHol)) {
         currentJob.holidaySchedules.push({
           id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
           holiday: canonicalizeHolidayName(dayOrHol),
           onDuty,
-          hos: fraInfo.hosTag,
-          assignment,
+          hos: cleaned.hos,
+          assignment: cleaned.assignment,
         });
         lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
       } else {
@@ -665,8 +687,8 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
           onDuty,
           daysLabel: dayOrHol,
           days: parseDaysExpression(dayOrHol),
-          hos: fraInfo.hosTag,
-          assignment,
+          hos: cleaned.hos,
+          assignment: cleaned.assignment,
         });
         lastTarget = { type: 'regular', index: currentJob.regularSchedules.length - 1 };
       }
@@ -675,16 +697,23 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
 
     // Wrapped continuation of assignment string
     if (!colOnDuty && !colDays && !colHos && cleanColAssign && lastTarget && !r.marker && !r.isNonChange) {
-      const cont = cleanColAssign.replace(/\uFFFD/g, '-').trim();
+      let cont = cleanColAssign.replace(/\uFFFD/g, '-').trim();
       if (cont && !/^Page\s+\d+/i.test(cont)) {
-        if (lastTarget.type === 'regular') {
-          const prev = currentJob.regularSchedules[lastTarget.index].assignment;
-          const joiner = prev.endsWith('-') ? '' : '-';
-          currentJob.regularSchedules[lastTarget.index].assignment = `${prev}${joiner}${cont}`;
-        } else {
-          const prev = currentJob.holidaySchedules[lastTarget.index].assignment;
-          const joiner = prev.endsWith('-') ? '' : '-';
-          currentJob.holidaySchedules[lastTarget.index].assignment = `${prev}${joiner}${cont}`;
+        const targetRule =
+          lastTarget.type === 'regular'
+            ? currentJob.regularSchedules[lastTarget.index]
+            : currentJob.holidaySchedules[lastTarget.index];
+        const prev = targetRule.assignment;
+        if (!prev.trim()) {
+          const cleaned = extractLeadingHosFromAssignment(cont, targetRule.hos);
+          if (cleaned.hos && !targetRule.hos) {
+            targetRule.hos = cleaned.hos;
+          }
+          cont = cleaned.assignment;
+        }
+        if (cont) {
+          const joiner = !prev || prev.endsWith('-') || cont.startsWith('-') ? '' : '-';
+          targetRule.assignment = `${prev}${joiner}${cont}`;
         }
       }
     }
@@ -708,10 +737,8 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       ...entry.job,
       id: makeUniqueJobId(entry.job.symbol, entry.job.role, existingIds),
       bulletinAction: entry.marker.action,
-      effectiveDate: entry.marker.effectiveDate || entry.job.effectiveDate || fallbackEffectiveDate,
-      effectiveIsoDate:
-        entry.marker.effectiveIsoDate ||
-        effectiveDateToIso(entry.job.effectiveDate || fallbackEffectiveDate),
+      effectiveDate: '',
+      effectiveIsoDate: null,
     };
     mergedJobs.push(job);
     if (entry.marker.action === 'ASSIGNMENT_CHANGE') {

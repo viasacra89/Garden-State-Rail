@@ -9,6 +9,16 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.0.6',
+    changes: [
+      'Added a Changelogs & Release Notes popup modal accessible from the Instructions tab and header.',
+      'Added an "INCOMPLETE INFORMATION IN THE CREW BOARD OR BULLETIN" warning for jobs missing an On Duty or Off Duty time.',
+      'Fixed TR-58 TC leading HOS tag bleed on train number TR3896NB and added Bound Brook (BB) train suffix recognition for RA-34 TC (5515BB).',
+      'Added automatic full re-processing of all stored Crew Boards, Employee Schedules, Bulletins, and Rosters whenever a new app version is deployed.',
+      'Fixed Bulletin effective dates so they are determined solely from the filename and displayed as "Bulletin <code/number> is Effective MM/DD/YYYY" (e.g. Bulletin 49-2026T is Effective 12/13/2026).',
+    ],
+  },
+  {
     version: '1.0.5',
     changes: [
       'Added parallel startup preloading and tab pre-warming for faster initial load and instant tab switching.',

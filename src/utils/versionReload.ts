@@ -1,0 +1,347 @@
+import {
+  CrewBoardMeta,
+  CrewBulletinEntry,
+  CrewJob,
+  DIVISIONS,
+  DivisionId,
+  TimetableDataset,
+} from '../types/schedule';
+import {
+  compareBulletinsAscending,
+  MergeBulletinOutcome,
+} from '../hooks/useCrewBoardStore';
+import { SaveRosterPayload } from '../hooks/useRosterStore';
+import { isoDateToUs } from './effectiveDate';
+import {
+  deleteRawSourceFile,
+  getAllRawSourceFiles,
+  saveRawSourceFile,
+  storedRecordToFile,
+  StoredRawFileRecord,
+} from './rawFileStorage';
+import {
+  ExtractedBulletinUpload,
+  extractUploadedBulletinFile,
+  extractUploadedCrewBoardFile,
+  extractUploadedRosterFile,
+  extractUploadedTimetableFile,
+} from './uploadedFileExtractor';
+
+export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
+export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
+
+export const CURRENT_APP_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.6';
+
+export const CURRENT_APP_BUILD_ID =
+  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;
+
+function safeGetLs(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetLs(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function getStoredAppBuildId(): string | null {
+  return safeGetLs(APP_BUILD_STORAGE_KEY);
+}
+
+export function markCurrentAppBuildId(): void {
+  safeSetLs(APP_VERSION_STORAGE_KEY, CURRENT_APP_VERSION);
+  safeSetLs(APP_BUILD_STORAGE_KEY, CURRENT_APP_BUILD_ID);
+}
+
+export interface VersionCheckResult {
+  needsReload: boolean;
+  previousBuildId: string | null;
+  previousVersion: string | null;
+}
+
+export function checkNeedsVersionFileReload(hasLoadedFiles: boolean): VersionCheckResult {
+  const previousBuildId = getStoredAppBuildId();
+  const previousVersion = safeGetLs(APP_VERSION_STORAGE_KEY);
+
+  if (previousBuildId === CURRENT_APP_BUILD_ID) {
+    return {
+      needsReload: false,
+      previousBuildId,
+      previousVersion,
+    };
+  }
+
+  // Brand-new installation with no stored files yet: simply stamp the current version.
+  if (previousBuildId === null && !hasLoadedFiles) {
+    markCurrentAppBuildId();
+    return {
+      needsReload: false,
+      previousBuildId: null,
+      previousVersion: null,
+    };
+  }
+
+  return {
+    needsReload: true,
+    previousBuildId,
+    previousVersion,
+  };
+}
+
+export interface VersionReloadProgress {
+  current: number;
+  total: number;
+  fileName: string;
+}
+
+export interface VersionReloadParams {
+  isAborted: () => boolean;
+  importSourceJobs: (
+    source: DivisionId,
+    incoming: CrewJob[],
+    mode: 'merge' | 'replace',
+    newMeta?: Partial<CrewBoardMeta>,
+    options?: { replaceFileId?: string; fileId?: string }
+  ) => string;
+  importTimetable: (
+    incoming: TimetableDataset,
+    mode: 'merge' | 'replace',
+    division?: DivisionId,
+    options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
+  ) => string;
+  mergeBulletin: (
+    entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
+    options?: { replaceBulletinId?: string }
+  ) => { outcome: MergeBulletinOutcome; bulletinId?: string };
+  saveRoster: (payload: SaveRosterPayload) => void;
+  reprocessCrewBoardEntries: () => void;
+  reprocessTimetableEntries: () => void;
+  onProgress?: (progress: VersionReloadProgress) => void;
+}
+
+export interface VersionReloadResult {
+  aborted: boolean;
+  reloadedCount: number;
+  failedCount: number;
+}
+
+export async function reloadAllFilesForNewVersion(
+  params: VersionReloadParams
+): Promise<VersionReloadResult> {
+  const records = await getAllRawSourceFiles();
+  if (params.isAborted()) {
+    return { aborted: true, reloadedCount: 0, failedCount: 0 };
+  }
+
+  const crewBoardRecords = records.filter((r) => r.category === 'crewboard');
+  const timetableRecords = records.filter((r) => r.category === 'timetable');
+  const bulletinRecords = records.filter((r) => r.category === 'bulletin');
+  const rosterRecords = records.filter((r) => r.category === 'roster');
+
+  const totalFiles = records.length;
+  let processedIdx = 0;
+  let reloadedCount = 0;
+  let failedCount = 0;
+
+  // 1. Reload Crew Board source files first so Bulletin effective checks see updated boards
+  for (const record of crewBoardRecords) {
+    if (params.isAborted()) {
+      return { aborted: true, reloadedCount, failedCount };
+    }
+    processedIdx += 1;
+    params.onProgress?.({ current: processedIdx, total: totalFiles, fileName: record.fileName });
+    try {
+      const file = storedRecordToFile(record);
+      const extracted = await extractUploadedCrewBoardFile(file);
+      if (params.isAborted()) {
+        return { aborted: true, reloadedCount, failedCount };
+      }
+      if (extracted.jobs.length > 0) {
+        const division: DivisionId =
+          record.division || extracted.detectedDivision || 'hoboken';
+        params.importSourceJobs(
+          division,
+          extracted.jobs,
+          'merge',
+          {
+            effectiveDate: extracted.effectiveDate,
+            division: DIVISIONS[division].label,
+            sourceFile: record.fileName,
+            totalPages: extracted.totalPages,
+          },
+          {
+            replaceFileId: record.entryId,
+            fileId: record.entryId,
+          }
+        );
+        reloadedCount += 1;
+      }
+    } catch (err) {
+      failedCount += 1;
+      console.warn(`Failed to reload Crew Board file "${record.fileName}" for new version:`, err);
+    }
+  }
+
+  // 2. Reload Employee Schedule (Timetable) source files
+  for (const record of timetableRecords) {
+    if (params.isAborted()) {
+      return { aborted: true, reloadedCount, failedCount };
+    }
+    processedIdx += 1;
+    params.onProgress?.({ current: processedIdx, total: totalFiles, fileName: record.fileName });
+    try {
+      const file = storedRecordToFile(record);
+      const extracted = await extractUploadedTimetableFile(file);
+      if (params.isAborted()) {
+        return { aborted: true, reloadedCount, failedCount };
+      }
+      if (extracted.dataset.trains.length > 0 || extracted.dataset.yardMoves.length > 0) {
+        const division: DivisionId =
+          record.division || extracted.detectedDivision || 'hoboken';
+        params.importTimetable(extracted.dataset, 'merge', division, {
+          effectiveDate: extracted.effectiveDisplay,
+          replaceFileId: record.entryId,
+          fileId: record.entryId,
+        });
+        reloadedCount += 1;
+      }
+    } catch (err) {
+      failedCount += 1;
+      console.warn(`Failed to reload Employee Schedule "${record.fileName}" for new version:`, err);
+    }
+  }
+
+  // 3. Parse all Bulletin source files, sort ascending, and merge in precedence order
+  const parsedBulletins: Array<{
+    record: StoredRawFileRecord;
+    file: File;
+    parsed: ExtractedBulletinUpload;
+  }> = [];
+
+  for (const record of bulletinRecords) {
+    if (params.isAborted()) {
+      return { aborted: true, reloadedCount, failedCount };
+    }
+    processedIdx += 1;
+    params.onProgress?.({ current: processedIdx, total: totalFiles, fileName: record.fileName });
+    try {
+      const file = storedRecordToFile(record);
+      const parsed = await extractUploadedBulletinFile(file);
+      if (params.isAborted()) {
+        return { aborted: true, reloadedCount, failedCount };
+      }
+      if (parsed && parsed.jobs.length > 0) {
+        parsedBulletins.push({ record, file, parsed });
+      }
+    } catch (err) {
+      failedCount += 1;
+      console.warn(`Failed to reload Bulletin "${record.fileName}" for new version:`, err);
+    }
+  }
+
+  parsedBulletins.sort(({ parsed: a }, { parsed: b }) =>
+    compareBulletinsAscending(
+      {
+        bulletinNumber: a.bulletinNumber,
+        effectiveIsoDate: a.effectiveIsoDate,
+        sourceFile: a.sourceFile,
+        uploadedAt: '',
+        isRevised: a.isRevised,
+      },
+      {
+        bulletinNumber: b.bulletinNumber,
+        effectiveIsoDate: b.effectiveIsoDate,
+        sourceFile: b.sourceFile,
+        uploadedAt: '',
+        isRevised: b.isRevised,
+      }
+    )
+  );
+
+  for (const { record, file, parsed } of parsedBulletins) {
+    if (params.isAborted()) {
+      return { aborted: true, reloadedCount, failedCount };
+    }
+    const payload: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'> = {
+      bulletinCode: parsed.bulletinCode,
+      bulletinNumber: parsed.bulletinNumber,
+      isRevised: parsed.isRevised,
+      sourceFile: parsed.sourceFile,
+      effectiveDate: parsed.effectiveDate,
+      effectiveIsoDate: parsed.effectiveIsoDate,
+      expiresDate: parsed.expiresDateIso ? isoDateToUs(parsed.expiresDateIso) : null,
+      expiresIsoDate: parsed.expiresDateIso || null,
+      divisionHint: parsed.divisionHint,
+      jobs: parsed.jobs,
+    };
+
+    const mergeResult = params.mergeBulletin(payload, {
+      replaceBulletinId: record.entryId,
+    });
+    if (mergeResult.outcome === 'merged') {
+      if (mergeResult.bulletinId && mergeResult.bulletinId !== record.entryId) {
+        await saveRawSourceFile({
+          category: 'bulletin',
+          entryId: mergeResult.bulletinId,
+          file,
+        });
+        await deleteRawSourceFile(record.id);
+      }
+      reloadedCount += 1;
+    } else {
+      await deleteRawSourceFile(record.id);
+    }
+  }
+
+  // 4. Reload Roster source file
+  for (const record of rosterRecords) {
+    if (params.isAborted()) {
+      return { aborted: true, reloadedCount, failedCount };
+    }
+    processedIdx += 1;
+    params.onProgress?.({ current: processedIdx, total: totalFiles, fileName: record.fileName });
+    try {
+      const file = storedRecordToFile(record);
+      const extracted = await extractUploadedRosterFile(file);
+      if (params.isAborted()) {
+        return { aborted: true, reloadedCount, failedCount };
+      }
+      if (extracted.entries.length > 0) {
+        params.saveRoster({
+          sourceFile: record.fileName,
+          title: extracted.title,
+          totalPages: extracted.totalPages,
+          entries: extracted.entries,
+        });
+        reloadedCount += 1;
+      }
+    } catch (err) {
+      failedCount += 1;
+      console.warn(`Failed to reload Roster "${record.fileName}" for new version:`, err);
+    }
+  }
+
+  if (params.isAborted()) {
+    return { aborted: true, reloadedCount, failedCount };
+  }
+
+  // 5. Re-normalize all stored parsed entries (covers legacy files uploaded before raw file storage)
+  params.reprocessCrewBoardEntries();
+  params.reprocessTimetableEntries();
+
+  markCurrentAppBuildId();
+
+  return {
+    aborted: false,
+    reloadedCount,
+    failedCount,
+  };
+}

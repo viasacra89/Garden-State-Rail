@@ -1,15 +1,71 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function computeAppVersionAndBuildId(): {version: string; buildId: string} {
+  const rootDir = import.meta.dirname;
+  let version = '1.0.6';
+  const hash = crypto.createHash('sha256');
+
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8');
+    const pkg = JSON.parse(pkgRaw) as {version?: unknown};
+    if (typeof pkg.version === 'string' && pkg.version.trim()) {
+      version = pkg.version.trim();
+    }
+    hash.update(version);
+  } catch {
+    hash.update(version);
+  }
+
+  const srcDir = path.resolve(rootDir, 'src');
+  const collectFiles = (dir: string): string[] => {
+    if (!fs.existsSync(dir)) return [];
+    const entries = fs.readdirSync(dir, {withFileTypes: true});
+    const out: string[] = [];
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        out.push(...collectFiles(fullPath));
+      } else if (entry.isFile()) {
+        out.push(fullPath);
+      }
+    }
+    return out;
+  };
+
+  try {
+    const files = collectFiles(srcDir).sort();
+    for (const filePath of files) {
+      const rel = path.relative(rootDir, filePath).replace(/\\/g, '/');
+      hash.update(rel);
+      hash.update(fs.readFileSync(filePath));
+    }
+  } catch {
+    // fallback cleanly if fs walk is restricted
+  }
+
+  const digest = hash.digest('hex').slice(0, 12);
+  return {
+    version,
+    buildId: `${version}+${digest}`,
+  };
+}
+
 export default defineConfig(({command}) => {
   const base = process.env.VITE_BASE_PATH || (command === 'build' ? './' : '/');
+  const {version: appVersion, buildId: appBuildId} = computeAppVersionAndBuildId();
 
   return {
     base,
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
