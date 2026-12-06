@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { ChangelogModal } from './components/ChangelogModal';
+import { APP_ICON_DATA_URI } from './assets/appIcon';
 import { ImportExportView } from './components/ImportExportView';
 import { InstructionsView } from './components/InstructionsView';
 import { JobDetailDrawer } from './components/JobDetailDrawer';
@@ -1146,7 +1147,7 @@ export default function App() {
         <div className="relative flex flex-col items-center justify-center border-b border-slate-200 px-4 py-3 text-center dark:border-slate-800">
           <div className="flex items-center justify-center gap-2">
             <img
-              src={`${import.meta.env.BASE_URL}icon-192.png`}
+              src={APP_ICON_DATA_URI}
               alt="Garden State Rail"
               width={28}
               height={28}

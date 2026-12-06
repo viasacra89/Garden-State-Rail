@@ -73,6 +73,9 @@ if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' i
 }
 
 if (import.meta.env.PROD) {
+  if (typeof caches !== 'undefined') {
+    caches.delete('gs-rail-static-assets').catch(() => {});
+  }
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     const hadInitialController = Boolean(navigator.serviceWorker.controller);
     let reloadingForSwUpdate = false;

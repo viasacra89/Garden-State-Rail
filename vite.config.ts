@@ -63,7 +63,7 @@ export default defineConfig(({command}) => {
   const {version: appVersion, buildId: appBuildId} = computeAppVersionAndBuildId();
 
   const pwaManifest = {
-    id: base,
+    id: `${base}?app=gsrail-v2`,
     name: 'Garden State Rail',
     short_name: 'GS Rail',
     description:
@@ -108,14 +108,6 @@ export default defineConfig(({command}) => {
       VitePWA({
         registerType: 'autoUpdate',
         includeManifestIcons: false,
-        includeAssets: [
-          'favicon.ico',
-          'favicon-16x16.png',
-          'favicon-32x32.png',
-          'favicon-48x48.png',
-          'apple-touch-icon.png',
-          'apple-touch-icon-v2.png',
-        ],
         manifest: pwaManifest,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
@@ -146,9 +138,9 @@ export default defineConfig(({command}) => {
             {
               urlPattern: ({sameOrigin, request}) =>
                 sameOrigin && ['image', 'font'].includes(request.destination),
-              handler: 'CacheFirst',
+              handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'gs-rail-static-assets',
+                cacheName: 'gs-rail-static-assets-v2',
                 expiration: {
                   maxEntries: 80,
                   maxAgeSeconds: 60 * 60 * 24 * 365,

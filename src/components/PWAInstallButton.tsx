@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, MoreVertical, PlusSquare, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { Download, MoreVertical, PlusSquare, Share, WifiOff, X } from 'lucide-react';
+import { APP_ICON_DATA_URI } from '../assets/appIcon';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
@@ -70,9 +71,13 @@ export const PWAInstallButton: React.FC = () => {
 
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400">
-                    <Smartphone className="h-5 w-5" />
-                  </div>
+                  <img
+                    src={APP_ICON_DATA_URI}
+                    alt="Garden State Rail"
+                    width={36}
+                    height={36}
+                    className="h-9 w-9 shrink-0 rounded-lg object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+                  />
                   <div>
                     <h2
                       id="pwa-install-guide-title"
