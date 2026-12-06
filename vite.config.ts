@@ -62,6 +62,40 @@ export default defineConfig(({command}) => {
   const base = trimmedBase ? `${trimmedBase}/` : '/';
   const {version: appVersion, buildId: appBuildId} = computeAppVersionAndBuildId();
 
+  const pwaManifest = {
+    id: base,
+    name: 'Garden State Rail',
+    short_name: 'GS Rail',
+    description:
+      'Daily work schedule lookup, timetable reference, and station codes for rail crews.',
+    theme_color: '#0f172a',
+    background_color: '#f8fafc',
+    display: 'standalone' as const,
+    orientation: 'any' as const,
+    start_url: base,
+    scope: base,
+    icons: [
+      {
+        src: 'icon-192.png',
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: 'icon-512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: 'icon-maskable-512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+
   return {
     base,
     define: {
@@ -74,39 +108,15 @@ export default defineConfig(({command}) => {
       VitePWA({
         registerType: 'autoUpdate',
         includeManifestIcons: false,
-        manifest: {
-          id: base,
-          name: 'Garden State Rail',
-          short_name: 'GS Rail',
-          description:
-            'Daily work schedule lookup, timetable reference, and station codes for rail crews.',
-          theme_color: '#0f172a',
-          background_color: '#f8fafc',
-          display: 'standalone',
-          orientation: 'any',
-          start_url: base,
-          scope: base,
-          icons: [
-            {
-              src: 'pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: 'pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: 'pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        includeAssets: [
+          'favicon.ico',
+          'favicon-16x16.png',
+          'favicon-32x32.png',
+          'favicon-48x48.png',
+          'apple-touch-icon.png',
+          'apple-touch-icon-v2.png',
+        ],
+        manifest: pwaManifest,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
           globIgnores: ['**/404.html', '**/assets/aistudio/**'],
@@ -178,6 +188,13 @@ export default defineConfig(({command}) => {
               }) {
                 server.middlewares.use((req, res, next) => {
                   const pathname = (req.url || '').split('?')[0];
+                  if (pathname === '/manifest.webmanifest' || pathname === `${base}manifest.webmanifest`) {
+                    res.statusCode = 200;
+                    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-store');
+                    res.end(JSON.stringify(pwaManifest, null, 2));
+                    return;
+                  }
                   if (pathname === '/@vite-plugin-pwa/pwa-entry-point-loaded') {
                     res.statusCode = 200;
                     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
@@ -203,6 +220,15 @@ export default defineConfig(({command}) => {
                   }
                   next();
                 });
+              },
+              transformIndexHtml(html: string) {
+                if (html.includes('manifest.webmanifest')) {
+                  return html;
+                }
+                return html.replace(
+                  '</head>',
+                  `  <link rel="manifest" href="${base}manifest.webmanifest" />\n  </head>`
+                );
               },
               transform(code: string, id: string) {
                 if (

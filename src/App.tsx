@@ -1144,10 +1144,19 @@ export default function App() {
         }`}
       >
         <div className="relative flex flex-col items-center justify-center border-b border-slate-200 px-4 py-3 text-center dark:border-slate-800">
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white">
-            Garden State Rail
-          </span>
-          <p className="mt-1 max-w-[200px] text-[10px] leading-tight text-slate-400 dark:text-slate-500">
+          <div className="flex items-center justify-center gap-2">
+            <img
+              src={`${import.meta.env.BASE_URL}icon-192.png`}
+              alt="Garden State Rail"
+              width={28}
+              height={28}
+              className="h-7 w-7 shrink-0 rounded-md object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+            />
+            <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 dark:text-white">
+              Garden State Rail
+            </span>
+          </div>
+          <p className="mt-1.5 max-w-[200px] text-[10px] leading-tight text-slate-400 dark:text-slate-500">
             Not affiliated with, endorsed by, or connected to NJ Transit
           </p>
           <button
