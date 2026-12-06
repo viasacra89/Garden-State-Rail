@@ -93,6 +93,7 @@ if (import.meta.env.PROD) {
 
   if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       try {
         const lastReloadAt = Number(sessionStorage.getItem('gs_rail_preload_reload_at') || '0');
         if (Date.now() - lastReloadAt < 8000) return;

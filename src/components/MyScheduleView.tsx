@@ -10,12 +10,12 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Flag,
   Search,
   Star,
 } from 'lucide-react';
 import {
   CrewJob,
-  DIVISION_LIST,
   DayCode,
   DivisionId,
   TrainServiceType,
@@ -24,8 +24,10 @@ import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore
 import {
   addDays,
   calculateDurationMinutes,
+  calculatePaidHoursMinutes,
   calculateTotalHours,
   calculateWeeklyOvertimeMinutes,
+  formatDecimalHours,
   formatDurationMinutes,
   formatHosType,
   formatReadableDate,
@@ -35,22 +37,21 @@ import {
   getUpcomingHolidays,
   getWeekDates,
   hasValidDutyTime,
+  HOLIDAY_OFF_MINUTES,
   INCOMPLETE_CREW_BOARD_MESSAGE,
   parseAssignmentLegs,
   parseISODate,
   resolveJobForDate,
   toISODate,
 } from '../utils/scheduleResolver';
+import { isCrewJobFlagman } from '../utils/crewboardParser';
+import { jobHasAnyWorkingDutyTime } from '../utils/overtimeCalculator';
 import { DIRECTION_LABELS } from '../utils/timetableParser';
 import { resolveTrainRailLine } from '../utils/railLineColors';
 import { findJobsWorkingTrain } from '../utils/trainJobMatcher';
 import { TrainStopsPanel } from './TrainStopsPanel';
 
 interface MyScheduleViewProps {
-  activeDivision: DivisionId;
-  divisionLabel: string;
-  onSelectDivision: (division: DivisionId) => void;
-  jobs: CrewJob[];
   allJobs: CrewJob[];
   myJob: CrewJob | null;
   pinnedMyJobId: string | null;
@@ -74,10 +75,6 @@ interface MyScheduleViewProps {
 }
 
 export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
-  activeDivision,
-  divisionLabel,
-  onSelectDivision,
-  jobs,
   allJobs,
   myJob,
   pinnedMyJobId,
@@ -142,9 +139,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
     const qCompact = normalizeCompact(q);
     const qFlex = normalizeFlexible(q);
-    // When browsing without a search query, prioritize active division jobs;
-    // when searching, search across the entire unified pooled Crew Board database.
-    const pool = qCompact ? allJobs : jobs.length > 0 ? jobs : allJobs;
+    // Browse and search across the unified pooled Crew Board database (Hoboken + Newark).
+    const pool = allJobs;
     if (!qCompact) return pool.slice(0, 40);
 
     const qTokens = q
@@ -156,7 +152,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       }))
       .filter((t) => t.compact.length > 0);
 
-    const matched: Array<{ job: CrewJob; rank: number; divRank: number }> = [];
+    const matched: Array<{ job: CrewJob; rank: number }> = [];
 
     for (const j of pool) {
       const symCompact = normalizeCompact(j.symbol);
@@ -167,12 +163,18 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       const termFlex = normalizeFlexible(j.terminal);
       const symRoleCompact = `${symCompact}${roleCompact}`;
       const symRoleFlex = `${symFlex}${roleFlex}`;
+      const isFlagman = isCrewJobFlagman(j);
+      const flagmanCompact = isFlagman ? 'flagman flag cofl' : '';
+      const flagmanFlex = isFlagman ? 'flagman flag cofl' : '';
 
       let isMatch =
         matchesField(symCompact, symFlex, qCompact, qFlex) ||
         matchesField(roleCompact, roleFlex, qCompact, qFlex) ||
         matchesField(termCompact, termFlex, qCompact, qFlex) ||
-        matchesField(symRoleCompact, symRoleFlex, qCompact, qFlex);
+        matchesField(symRoleCompact, symRoleFlex, qCompact, qFlex) ||
+        (isFlagman &&
+          (matchesField('flagman', 'flagman', qCompact, qFlex) ||
+            matchesField('cofl', 'cofl', qCompact, qFlex)));
 
       if (!isMatch) {
         isMatch = j.regularSchedules.some((r) => {
@@ -208,6 +210,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         const combinedCompact = [
           symCompact,
           roleCompact,
+          flagmanCompact,
           termCompact,
           ...j.regularSchedules.map(
             (r) =>
@@ -221,6 +224,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         const combinedFlex = [
           symFlex,
           roleFlex,
+          flagmanFlex,
           termFlex,
           ...j.regularSchedules.map(
             (r) =>
@@ -254,16 +258,33 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       const isSymbolContains =
         matchesField(symCompact, symFlex, qCompact, qFlex) ||
         matchesField(symRoleCompact, symRoleFlex, qCompact, qFlex);
-      const rank = isExactSymbol ? 0 : isSymbolPrefix ? 1 : isSymbolContains ? 2 : 3;
-      const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
-      const divRank = jobDiv === activeDivision ? 0 : 1;
+      const isFlagQueryMatch =
+        isFlagman &&
+        (qCompact === 'flagman' ||
+          qCompact === 'flag' ||
+          qCompact === 'cofl' ||
+          qCompact === 'coflag' ||
+          qCompact === 'coflagman' ||
+          (qTokens.length > 1 &&
+            qTokens.some(
+              (t) => t.compact === 'flagman' || t.compact === 'flag' || t.compact === 'cofl'
+            )));
+      const rank = isExactSymbol
+        ? 0
+        : isSymbolPrefix
+          ? 1
+          : isFlagQueryMatch
+            ? 2
+            : isSymbolContains
+              ? 3
+              : 4;
 
-      matched.push({ job: j, rank, divRank });
+      matched.push({ job: j, rank });
     }
 
-    matched.sort((a, b) => a.rank - b.rank || a.divRank - b.divRank);
-    return matched.slice(0, 40).map((m) => m.job);
-  }, [jobs, allJobs, jobQuery, activeDivision]);
+    matched.sort((a, b) => a.rank - b.rank);
+    return matched.slice(0, 200).map((m) => m.job);
+  }, [allJobs, jobQuery]);
 
   const effectiveMyJob = useMemo(() => {
     if (!myJob) return null;
@@ -288,58 +309,209 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   const weekRowSummaries = useMemo(() => {
     if (!myJob) return [];
     return weekRows.map((row) => {
-      const isOff = row.status === 'RELIEF' || row.status === 'UNSCHEDULED';
       const dateJob = getJobForDate ? getJobForDate(myJob, row.date) : myJob;
+      const isRowFlagman = isCrewJobFlagman(dateJob);
+      const usesRowFlagFallback =
+        isRowFlagman && !jobHasAnyWorkingDutyTime(dateJob, getOffDutyTime, row.date);
+      if (row.status === 'HOLIDAY_OFF') {
+        return {
+          row,
+          offDuty: 'Holiday',
+          durationMinutes: HOLIDAY_OFF_MINUTES,
+          totalHours: formatDurationMinutes(HOLIDAY_OFF_MINUTES),
+          isIncomplete: false,
+          isWorkingHoliday: false,
+          isFlagman: isRowFlagman,
+          usesFlagFallback: usesRowFlagFallback,
+          hasWorkingDutyTime: false,
+        };
+      }
+      const isOff = row.status === 'RELIEF' || row.status === 'UNSCHEDULED';
+      const isWorkingHoliday =
+        !isOff && (row.status === 'HOLIDAY' || Boolean(row.holidayName));
       const offDuty = isOff
         ? '—'
-        : getOffDutyTime(row.assignment, {
-            dayCode: row.dayCode,
-            isHoliday: row.status === 'HOLIDAY' || Boolean(row.holidayName),
-            role: dateJob.role,
-            targetDate: row.date,
-            onDuty: row.onDuty,
-            notes: dateJob.notes,
-          });
+        : usesRowFlagFallback
+          ? 'Flag'
+          : getOffDutyTime(row.assignment, {
+              dayCode: row.dayCode,
+              isHoliday: Boolean(row.usesHolidayTimetable),
+              role: dateJob.role,
+              targetDate: row.date,
+              onDuty: row.onDuty,
+              notes: dateJob.notes,
+            });
+      const isRowDrill = !isOff && !usesRowFlagFallback && offDuty === 'Drill';
       const isIncomplete =
-        !isOff && (!hasValidDutyTime(row.onDuty) || !hasValidDutyTime(offDuty));
-      const durationMinutes = isOff ? null : calculateDurationMinutes(row.onDuty, offDuty);
-      const totalHours = formatDurationMinutes(durationMinutes);
-      return { row, offDuty, durationMinutes, totalHours, isIncomplete };
+        !isOff &&
+        !usesRowFlagFallback &&
+        (!hasValidDutyTime(row.onDuty) || (!isRowDrill && !hasValidDutyTime(offDuty)));
+      const durationMinutes =
+        isOff || usesRowFlagFallback || isRowDrill
+          ? null
+          : calculateDurationMinutes(row.onDuty, offDuty);
+      const totalHours = isRowDrill ? 'Drill' : formatDurationMinutes(durationMinutes);
+      const hasWorkingDutyTime =
+        !isOff && (hasValidDutyTime(offDuty) || durationMinutes !== null);
+      return {
+        row,
+        offDuty,
+        durationMinutes,
+        totalHours,
+        isIncomplete,
+        isWorkingHoliday,
+        isFlagman: isRowFlagman,
+        usesFlagFallback: usesRowFlagFallback,
+        hasWorkingDutyTime,
+      };
     });
   }, [weekRows, myJob, getJobForDate, getOffDutyTime]);
 
-  const weeklyOvertimeHours = useMemo(() => {
-    const overtimeMinutes = calculateWeeklyOvertimeMinutes(
-      weekRowSummaries.map((item) => item.durationMinutes)
-    );
-    return formatDurationMinutes(overtimeMinutes);
-  }, [weekRowSummaries]);
+  const isMyJobFlagman = useMemo(
+    () => Boolean(isCrewJobFlagman(myJob) || weekRowSummaries.some((item) => item.isFlagman)),
+    [myJob, weekRowSummaries]
+  );
 
-  const upcomingHolidays = useMemo(() => getUpcomingHolidays(todayStr, 9), [todayStr]);
+  const useMyJobFlagFallback = useMemo(
+    () =>
+      isMyJobFlagman &&
+      !jobHasAnyWorkingDutyTime(myJob, getOffDutyTime, selectedDate) &&
+      weekRowSummaries.every(
+        (item) =>
+          item.row.status === 'RELIEF' ||
+          item.row.status === 'UNSCHEDULED' ||
+          item.row.status === 'HOLIDAY_OFF' ||
+          item.usesFlagFallback
+      ),
+    [isMyJobFlagman, myJob, getOffDutyTime, selectedDate, weekRowSummaries]
+  );
+
+  const hasDrillDayInWeek = useMemo(
+    () =>
+      !useMyJobFlagFallback &&
+      weekRowSummaries.some(
+        (item) =>
+          item.row.status !== 'RELIEF' &&
+          item.row.status !== 'UNSCHEDULED' &&
+          item.row.status !== 'HOLIDAY_OFF' &&
+          !item.usesFlagFallback &&
+          item.offDuty === 'Drill'
+      ),
+    [useMyJobFlagFallback, weekRowSummaries]
+  );
+
+  const weeklyOvertimeHours = useMemo(() => {
+    if (useMyJobFlagFallback) return 'Flag';
+    if (hasDrillDayInWeek) return 'Drill';
+    let hasAnyWorkingDay = false;
+    let hasHolidayOff = false;
+    const inputs = weekRowSummaries.map((item) => {
+      if (item.row.status === 'HOLIDAY_OFF') {
+        hasHolidayOff = true;
+        return null;
+      }
+      if (item.row.status === 'RELIEF' || item.row.status === 'UNSCHEDULED') {
+        return null;
+      }
+      hasAnyWorkingDay = true;
+      return {
+        durationMinutes: item.durationMinutes,
+        isHoliday: item.isWorkingHoliday,
+        isWorking: true,
+      };
+    });
+    const computedOt = calculateWeeklyOvertimeMinutes(inputs);
+    const overtimeMinutes =
+      computedOt !== null ? computedOt : !hasAnyWorkingDay && hasHolidayOff ? 0 : null;
+    return formatDurationMinutes(overtimeMinutes);
+  }, [useMyJobFlagFallback, hasDrillDayInWeek, weekRowSummaries]);
+
+  const hasWorkingHolidayInWeek = useMemo(
+    () => !useMyJobFlagFallback && weekRowSummaries.some((item) => item.isWorkingHoliday),
+    [useMyJobFlagFallback, weekRowSummaries]
+  );
+
+  const weeklyPaidTotalMinutes = useMemo(() => {
+    if (useMyJobFlagFallback || hasDrillDayInWeek) return null;
+    let total = 0;
+    let countedDays = 0;
+    for (const item of weekRowSummaries) {
+      if (item.row.status === 'RELIEF' || item.row.status === 'UNSCHEDULED') {
+        continue;
+      }
+      const dayPaid =
+        item.row.status === 'HOLIDAY_OFF'
+          ? calculatePaidHoursMinutes(HOLIDAY_OFF_MINUTES, { isHoliday: true, isWorking: false })
+          : calculatePaidHoursMinutes(item.durationMinutes, {
+              isHoliday: item.isWorkingHoliday,
+              isWorking: true,
+            });
+      if (dayPaid !== null) {
+        total += dayPaid;
+        countedDays += 1;
+      }
+    }
+    return countedDays > 0 ? total : null;
+  }, [useMyJobFlagFallback, hasDrillDayInWeek, weekRowSummaries]);
+
+  const weeklyPaidHours = useMemo(
+    () =>
+      useMyJobFlagFallback
+        ? 'Flag'
+        : hasDrillDayInWeek
+          ? 'Drill'
+          : formatDurationMinutes(weeklyPaidTotalMinutes),
+    [useMyJobFlagFallback, hasDrillDayInWeek, weeklyPaidTotalMinutes]
+  );
+
+  const weeklyPaidDecimalHours = useMemo(
+    () =>
+      useMyJobFlagFallback || hasDrillDayInWeek ? null : formatDecimalHours(weeklyPaidTotalMinutes),
+    [useMyJobFlagFallback, hasDrillDayInWeek, weeklyPaidTotalMinutes]
+  );
+
+  const upcomingHolidays = useMemo(() => getUpcomingHolidays(todayStr, 13), [todayStr]);
+
+  const isEffectiveFlagman = useMemo(
+    () => isCrewJobFlagman(effectiveMyJob ?? myJob),
+    [effectiveMyJob, myJob]
+  );
+
+  const useEffectiveFlagFallback = useMemo(
+    () =>
+      isEffectiveFlagman &&
+      !jobHasAnyWorkingDutyTime(effectiveMyJob ?? myJob, getOffDutyTime, selectedDate),
+    [isEffectiveFlagman, effectiveMyJob, myJob, getOffDutyTime, selectedDate]
+  );
 
   const legs = useMemo(() => {
-    if (!resolvedToday) return [];
-    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return [];
+    if (!resolvedToday || useEffectiveFlagFallback) return [];
+    if (
+      resolvedToday.status === 'RELIEF' ||
+      resolvedToday.status === 'UNSCHEDULED' ||
+      resolvedToday.status === 'HOLIDAY_OFF'
+    ) {
+      return [];
+    }
     return parseAssignmentLegs(resolvedToday.assignment);
-  }, [resolvedToday]);
+  }, [resolvedToday, useEffectiveFlagFallback]);
 
   const activeServiceType: TrainServiceType = useMemo(() => {
     if (!resolvedToday) return 'WEEKDAY';
     const isWeekendOrHoliday =
       resolvedToday.dayCode === 'SAT' ||
       resolvedToday.dayCode === 'SUN' ||
-      resolvedToday.status === 'HOLIDAY' ||
-      Boolean(resolvedToday.holidayName);
+      Boolean(resolvedToday.usesHolidayTimetable);
     return isWeekendOrHoliday ? 'WEEKEND_HOLIDAY' : 'WEEKDAY';
   }, [resolvedToday]);
 
   const resolvedLegs = useMemo(() => {
-    if (!resolvedToday || !myJob) return [];
+    if (!resolvedToday || !myJob || useEffectiveFlagFallback) return [];
     return legs.map((leg) => {
       const lookup = resolveAssignmentCode(leg.code, {
         service: activeServiceType,
         dayCode: resolvedToday.dayCode,
-        isHoliday: resolvedToday.status === 'HOLIDAY' || Boolean(resolvedToday.holidayName),
+        isHoliday: Boolean(resolvedToday.usesHolidayTimetable),
         targetDate: resolvedToday.date,
         role: myJob.role,
       });
@@ -351,7 +523,15 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       }).length;
       return { leg, lookup, otherCrewCount };
     });
-  }, [legs, resolvedToday, myJob, allJobs, activeServiceType, resolveAssignmentCode]);
+  }, [
+    legs,
+    resolvedToday,
+    myJob,
+    useEffectiveFlagFallback,
+    allJobs,
+    activeServiceType,
+    resolveAssignmentCode,
+  ]);
 
   const toggleLegExpand = (legKey: string) => {
     setExpandedLegs((prev) => ({ ...prev, [legKey]: !prev[legKey] }));
@@ -376,24 +556,85 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
   const resolvedOffDuty = useMemo(() => {
     if (!resolvedToday || !myJob) return '—';
+    if (resolvedToday.status === 'HOLIDAY_OFF') return 'Holiday';
     if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return '—';
+    if (useEffectiveFlagFallback) return 'Flag';
     const activeNotes = effectiveMyJob?.notes ?? myJob.notes;
     return getOffDutyTime(resolvedToday.assignment, {
       service: activeServiceType,
       dayCode: resolvedToday.dayCode,
-      isHoliday: resolvedToday.status === 'HOLIDAY' || Boolean(resolvedToday.holidayName),
+      isHoliday: Boolean(resolvedToday.usesHolidayTimetable),
       role: myJob.role,
       targetDate: resolvedToday.date,
       onDuty: resolvedToday.onDuty,
       notes: activeNotes,
     });
-  }, [resolvedToday, myJob, effectiveMyJob, activeServiceType, getOffDutyTime]);
+  }, [
+    resolvedToday,
+    myJob,
+    effectiveMyJob,
+    useEffectiveFlagFallback,
+    activeServiceType,
+    getOffDutyTime,
+  ]);
 
-  const resolvedTotalHours = useMemo(() => {
-    if (!resolvedToday) return '—';
-    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return '—';
-    return calculateTotalHours(resolvedToday.onDuty, resolvedOffDuty);
-  }, [resolvedToday, resolvedOffDuty]);
+  const resolvedTotalMinutes = useMemo(() => {
+    if (!resolvedToday) return null;
+    if (resolvedToday.status === 'HOLIDAY_OFF') return HOLIDAY_OFF_MINUTES;
+    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return null;
+    if (useEffectiveFlagFallback) return null;
+    return calculateDurationMinutes(resolvedToday.onDuty, resolvedOffDuty);
+  }, [resolvedToday, resolvedOffDuty, useEffectiveFlagFallback]);
+
+  const isDailyDrill =
+    !useEffectiveFlagFallback &&
+    Boolean(resolvedToday) &&
+    resolvedToday!.status !== 'RELIEF' &&
+    resolvedToday!.status !== 'UNSCHEDULED' &&
+    resolvedToday!.status !== 'HOLIDAY_OFF' &&
+    resolvedOffDuty === 'Drill';
+
+  const resolvedTotalHours = useMemo(
+    () => (isDailyDrill ? 'Drill' : formatDurationMinutes(resolvedTotalMinutes)),
+    [isDailyDrill, resolvedTotalMinutes]
+  );
+
+  const resolvedTotalDecimalHours = useMemo(
+    () => formatDecimalHours(resolvedTotalMinutes),
+    [resolvedTotalMinutes]
+  );
+
+  const resolvedPaidMinutes = useMemo(() => {
+    if (!resolvedToday) return null;
+    if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return null;
+    if (resolvedToday.status === 'HOLIDAY_OFF') {
+      return calculatePaidHoursMinutes(HOLIDAY_OFF_MINUTES, { isHoliday: true, isWorking: false });
+    }
+    if (useEffectiveFlagFallback) return null;
+    const isWorkingHoliday =
+      resolvedToday.status === 'HOLIDAY' || Boolean(resolvedToday.holidayName);
+    return calculatePaidHoursMinutes(resolvedTotalMinutes, {
+      isHoliday: isWorkingHoliday,
+      isWorking: true,
+    });
+  }, [resolvedToday, resolvedTotalMinutes, useEffectiveFlagFallback]);
+
+  const isDailyWorkingFlagman =
+    useEffectiveFlagFallback &&
+    Boolean(resolvedToday) &&
+    resolvedToday!.status !== 'RELIEF' &&
+    resolvedToday!.status !== 'UNSCHEDULED' &&
+    resolvedToday!.status !== 'HOLIDAY_OFF';
+
+  const resolvedPaidHours = useMemo(
+    () => (isDailyWorkingFlagman ? 'Flag' : formatDurationMinutes(resolvedPaidMinutes)),
+    [isDailyWorkingFlagman, resolvedPaidMinutes]
+  );
+
+  const resolvedPaidDecimalHours = useMemo(
+    () => (isDailyWorkingFlagman ? null : formatDecimalHours(resolvedPaidMinutes)),
+    [isDailyWorkingFlagman, resolvedPaidMinutes]
+  );
 
   const pinnedMyJob = useMemo(
     () => (pinnedMyJobId ? allJobs.find((j) => j.id === pinnedMyJobId) || null : null),
@@ -401,73 +642,65 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   );
   const isPinnedMyJob = Boolean(myJob && pinnedMyJobId === myJob.id);
 
-  const divisionTabs = (
-    <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800">
-      <div role="tablist" aria-label="Job divisions" className="flex items-center gap-1">
-        {DIVISION_LIST.map((div) => {
-          const isActive = activeDivision === div.id;
-          return (
-            <button
-              key={div.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => {
-                onSelectDivision(div.id);
-                setJobPickerOpen(false);
-                setJobQuery('');
-              }}
-              className={`relative px-4 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-                isActive
-                  ? 'text-blue-700 dark:text-blue-400'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              {div.shortLabel}
-              {isActive && (
-                <span className="absolute inset-x-0 -bottom-px h-0.5 bg-blue-600 dark:bg-blue-400" />
-              )}
-            </button>
-          );
-        })}
-      </div>
+  const activeJobDivisionLabel = myJob
+    ? myJob.division === 'newark'
+      ? 'Newark'
+      : 'Hoboken'
+    : null;
 
-      <div className="flex items-center pb-1.5 sm:pb-0">
-        <button
-          type="button"
-          disabled={!pinnedMyJob}
-          onClick={() => {
-            if (!pinnedMyJob) return;
-            const targetDiv: DivisionId = pinnedMyJob.division === 'newark' ? 'newark' : 'hoboken';
-            onSelectMyJob(pinnedMyJob.id, targetDiv);
-            setJobPickerOpen(false);
-            setJobQuery('');
-          }}
-          title={
-            pinnedMyJob
-              ? `Go to My Job (${pinnedMyJob.symbol} ${pinnedMyJob.role})`
-              : 'No saved My Job yet — use Save Job to save one'
-          }
-          className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-            !pinnedMyJob
-              ? 'border-slate-200 bg-white text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500'
-              : isPinnedMyJob
-                ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-          }`}
+  const divisionBanner = (
+    <div
+      aria-live="polite"
+      className="flex h-10 items-center justify-center"
+    >
+      {activeJobDivisionLabel ? (
+        <span className="text-sm font-semibold tracking-wide text-slate-700 dark:text-slate-300">
+          {activeJobDivisionLabel}
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          className="invisible select-none text-sm font-semibold tracking-wide"
         >
-          <Star className={`h-3.5 w-3.5 ${isPinnedMyJob ? 'fill-current' : ''}`} />
-          My Job
-        </button>
-      </div>
+          &nbsp;
+        </span>
+      )}
     </div>
+  );
+
+  const myJobButton = (
+    <button
+      type="button"
+      disabled={!pinnedMyJob}
+      onClick={() => {
+        if (!pinnedMyJob) return;
+        const targetDiv: DivisionId = pinnedMyJob.division === 'newark' ? 'newark' : 'hoboken';
+        onSelectMyJob(pinnedMyJob.id, targetDiv);
+        setJobPickerOpen(false);
+        setJobQuery('');
+      }}
+      title={
+        pinnedMyJob
+          ? `Go to My Job (${pinnedMyJob.symbol} ${pinnedMyJob.role})`
+          : 'No saved My Job yet — use Save Job to save one'
+      }
+      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md border px-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:min-h-0 ${
+        !pinnedMyJob
+          ? 'border-slate-300 bg-white text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-500'
+          : isPinnedMyJob
+            ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+      }`}
+    >
+      <Star className={`h-4 w-4 ${isPinnedMyJob ? 'fill-current' : ''}`} />
+      My Job
+    </button>
   );
 
   if (!myJob || !resolvedToday) {
     if (isLoading && allJobs.length === 0) {
       return (
         <div className="space-y-6">
-          {divisionTabs}
           <section className="rounded-lg border border-slate-200 bg-white px-6 py-16 text-center dark:border-slate-800 dark:bg-slate-900">
             <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
               Loading Crew Board...
@@ -481,10 +714,9 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
     return (
       <div className="space-y-6">
-        {divisionTabs}
-
-        {/* Control Bar preserved with interactive job search dropdown */}
-        <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          {/* Control Bar preserved with interactive job search dropdown */}
+          <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative">
               <button
@@ -495,8 +727,6 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 <span className="font-mono font-semibold text-slate-400 dark:text-slate-500">
                   No Job Loaded
                 </span>
-                <span className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="truncate text-xs text-slate-500 dark:text-slate-400">{divisionLabel}</span>
                 <Search className="ml-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
               </button>
 
@@ -512,7 +742,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                           autoFocus
                           value={jobQuery}
                           onChange={(e) => setJobQuery(e.target.value)}
-                          placeholder="Search symbol DO-01, train 6612, or terminal..."
+                          placeholder="Search symbol DO-01, role CO, Flagman, train 6612..."
                           className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:py-1.5 sm:text-sm"
                         />
                       </div>
@@ -557,14 +787,20 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                                     {j.symbol}
                                   </span>
-                                  <span className="font-mono text-xs text-slate-500">{j.role}</span>
+                                  <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500">
+                                    {j.role}
+                                    {isCrewJobFlagman(j) && (
+                                      <Flag
+                                        className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                        aria-label="Flagman"
+                                      />
+                                    )}
+                                  </span>
                                   <span className="text-xs text-slate-400">·</span>
                                   <span className="truncate text-xs text-slate-500">{j.terminal}</span>
-                                  {jobDiv !== activeDivision && (
-                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                      {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
-                                    </span>
-                                  )}
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
+                                  </span>
                                 </div>
                                 <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                                   {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
@@ -592,6 +828,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               <Star className="h-4 w-4" />
               Save Job
             </button>
+
+            {myJobButton}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -640,6 +878,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         </div>
 
+        {divisionBanner}
+
         {/* Selected Day Schedule Shell Preserved */}
         <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
@@ -651,10 +891,6 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           <div className="flex flex-col gap-4 border-b border-slate-200 px-6 py-5 dark:border-slate-800 md:flex-row md:items-start md:justify-between">
             <div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-medium text-slate-700 dark:text-slate-300">
-                  {divisionLabel}
-                </span>
-                <span aria-hidden="true">·</span>
                 <span>No Crew Board Source Loaded</span>
               </div>
               <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -674,34 +910,45 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
-            <div className="px-5 py-4">
+          <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
+            <div className="px-4 py-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
-              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
                 —
               </div>
             </div>
-            <div className="px-5 py-4">
+            <div className="px-4 py-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
-              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
                 —
               </div>
             </div>
-            <div className="px-5 py-4">
+            <div className="px-4 py-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Total Hours
               </div>
-              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
                 —
               </div>
             </div>
-            <div className="px-5 py-4">
+            <div className="px-4 py-4">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Paid Hours{' '}
+                <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                  (Normalized)
+                </span>
+              </div>
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
+                —
+              </div>
+            </div>
+            <div className="px-4 py-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">HOS Type</div>
-              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 sm:text-2xl">
+              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
                 —
               </div>
             </div>
-            <div className="px-5 py-4">
+            <div className="px-4 py-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Relief Days
               </div>
@@ -717,8 +964,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </h3>
             <div className="mt-2 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Upload a {divisionLabel} Crew Board PDF or Word file in Local Files to
-                populate jobs and daily assignments.
+                Upload a Crew Board PDF or Word file in Local Files to populate jobs and daily
+                assignments.
               </p>
               <button
                 type="button"
@@ -730,6 +977,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </div>
           </div>
         </section>
+        </div>
 
         {/* 7-Day Weekly Schedule Grid Preserved */}
         <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -742,8 +990,21 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <div>
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  {divisionLabel}
+                  No Job Loaded
                 </h3>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Paid Hours{' '}
+                  <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                    (Normalized)
+                  </span>
+                  :{' '}
+                  <span className="font-mono text-sm font-semibold tabular-nums text-slate-400 dark:text-slate-500">
+                    —
+                  </span>
+                </span>
                 <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                   ·
                 </span>
@@ -893,7 +1154,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   </thead>
                 </table>
                 <div className="px-6 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No Crew Board source loaded for {divisionLabel}.
+                  No Crew Board source loaded.
                 </div>
               </div>
             )}
@@ -942,7 +1203,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     </thead>
                   </table>
                   <div className="px-6 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                    No Crew Board source loaded for {divisionLabel}.
+                    No Crew Board source loaded.
                   </div>
                 </div>
                 {upcomingHolidays.length > 0 && (
@@ -973,6 +1234,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   }
 
   const activeJob = effectiveMyJob ?? myJob;
+  const useActiveFlagFallback = useEffectiveFlagFallback;
   const workingHolidayNames = Array.from(
     new Set(activeJob.holidaySchedules.map((h) => h.holiday).filter(Boolean))
   );
@@ -982,54 +1244,76 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   );
 
   const regularScheduleRows = activeJob.regularSchedules.map((r) => {
-    const rowOffDuty = getOffDutyTime(r.assignment, {
-      days: r.days,
-      role: activeJob.role,
-      targetDate: selectedDate,
-      onDuty: r.onDuty,
-      notes: activeJob.notes,
-    });
-    const isIncomplete = !hasValidDutyTime(r.onDuty) || !hasValidDutyTime(rowOffDuty);
+    const rowOffDuty = useActiveFlagFallback
+      ? 'Flag'
+      : getOffDutyTime(r.assignment, {
+          days: r.days,
+          role: activeJob.role,
+          targetDate: selectedDate,
+          onDuty: r.onDuty,
+          notes: activeJob.notes,
+        });
+    const isDrill = !useActiveFlagFallback && rowOffDuty === 'Drill';
+    const isIncomplete =
+      !useActiveFlagFallback &&
+      (!hasValidDutyTime(r.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
     return {
       rule: r,
       rowOffDuty,
-      rowTotalHours: calculateTotalHours(r.onDuty, rowOffDuty),
+      rowTotalHours: useActiveFlagFallback ? '—' : calculateTotalHours(r.onDuty, rowOffDuty),
       isIncomplete,
     };
   });
 
   const holidayScheduleRows = activeJob.holidaySchedules.map((h) => {
-    const rowOffDuty = getOffDutyTime(h.assignment, {
-      isHoliday: true,
-      role: activeJob.role,
-      targetDate: selectedDate,
-      onDuty: h.onDuty,
-      notes: activeJob.notes,
-    });
-    const isIncomplete = !hasValidDutyTime(h.onDuty) || !hasValidDutyTime(rowOffDuty);
+    const rowOffDuty = useActiveFlagFallback
+      ? 'Flag'
+      : getOffDutyTime(h.assignment, {
+          isHoliday: true,
+          role: activeJob.role,
+          targetDate: selectedDate,
+          onDuty: h.onDuty,
+          notes: activeJob.notes,
+        });
+    const isDrill = !useActiveFlagFallback && rowOffDuty === 'Drill';
+    const isIncomplete =
+      !useActiveFlagFallback &&
+      (!hasValidDutyTime(h.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
     return {
       rule: h,
       rowOffDuty,
-      rowTotalHours: calculateTotalHours(h.onDuty, rowOffDuty),
+      rowTotalHours: useActiveFlagFallback ? '—' : calculateTotalHours(h.onDuty, rowOffDuty),
       isIncomplete,
     };
   });
 
   const isActiveDayWorking =
-    resolvedToday.status !== 'RELIEF' && resolvedToday.status !== 'UNSCHEDULED';
-  const isTodayOnDutyMissing = isActiveDayWorking && !hasValidDutyTime(resolvedToday.onDuty);
-  const isTodayOffDutyMissing = isActiveDayWorking && !hasValidDutyTime(resolvedOffDuty);
+    resolvedToday.status !== 'RELIEF' &&
+    resolvedToday.status !== 'UNSCHEDULED' &&
+    resolvedToday.status !== 'HOLIDAY_OFF';
+  const isTodayOnDutyMissing =
+    !useActiveFlagFallback && isActiveDayWorking && !hasValidDutyTime(resolvedToday.onDuty);
+  const isTodayOffDutyMissing =
+    !useActiveFlagFallback &&
+    isActiveDayWorking &&
+    resolvedOffDuty !== 'Drill' &&
+    !hasValidDutyTime(resolvedOffDuty);
   const isTodayIncomplete = isTodayOnDutyMissing || isTodayOffDutyMissing;
   const isJobGloballyIncomplete =
-    (activeJob.regularSchedules.length === 0 && activeJob.holidaySchedules.length === 0) ||
-    (regularScheduleRows.length > 0 && regularScheduleRows.every((item) => item.isIncomplete)) ||
-    (regularScheduleRows.length === 0 && holidayScheduleRows.some((item) => item.isIncomplete));
-  const showTodayIncompleteError = isTodayIncomplete || isJobGloballyIncomplete;
+    !useActiveFlagFallback &&
+    ((activeJob.regularSchedules.length === 0 && activeJob.holidaySchedules.length === 0) ||
+      (regularScheduleRows.length > 0 && regularScheduleRows.every((item) => item.isIncomplete)) ||
+      (regularScheduleRows.length === 0 && holidayScheduleRows.some((item) => item.isIncomplete)));
+  const showTodayIncompleteError =
+    !useActiveFlagFallback && (isTodayIncomplete || isJobGloballyIncomplete);
   const hasIncompleteWeekRow =
-    weekRowSummaries.some((item) => item.isIncomplete) || isJobGloballyIncomplete;
+    !useMyJobFlagFallback &&
+    (weekRowSummaries.some((item) => item.isIncomplete) || isJobGloballyIncomplete);
   const hasIncompleteRegularRow =
-    regularScheduleRows.length === 0 || regularScheduleRows.some((item) => item.isIncomplete);
-  const hasIncompleteHolidayRow = holidayScheduleRows.some((item) => item.isIncomplete);
+    !useActiveFlagFallback &&
+    (regularScheduleRows.length === 0 || regularScheduleRows.some((item) => item.isIncomplete));
+  const hasIncompleteHolidayRow =
+    !useActiveFlagFallback && holidayScheduleRows.some((item) => item.isIncomplete);
 
   const todayPendingInfo = getPendingEffectiveDateInfo(activeJob, selectedDate);
   let weekPendingInfo = getPendingEffectiveDateInfo(null);
@@ -1057,9 +1341,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         return (
           <span className="inline-flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-400">
             <CalendarClock className="h-4 w-4 shrink-0" />
-            Holiday Schedule ({resolvedToday.holidayName})
+            <span>
+              <span className="text-emerald-700 dark:text-emerald-400">Scheduled</span> Holiday ·{' '}
+              {resolvedToday.holidayName}
+            </span>
           </span>
         );
+      case 'HOLIDAY_OFF':
       case 'RELIEF':
         return (
           <span className="inline-flex items-center text-sm font-medium text-slate-600 dark:text-slate-400">
@@ -1078,9 +1366,9 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
   return (
     <div className="space-y-6">
-      {divisionTabs}
-      {/* Control Bar: Active Job Switcher + Date Navigation + Holiday Preview */}
-      <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+      <div>
+        {/* Control Bar: Active Job Switcher + Date Navigation + Holiday Preview */}
+        <div className="no-print flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
           {/* Job Selector Dropdown */}
           <div className="relative">
@@ -1093,8 +1381,14 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 {myJob.symbol}
               </span>
               <span className="text-slate-400">·</span>
-              <span className="shrink-0 font-mono text-xs text-slate-700 dark:text-slate-300">
+              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-slate-700 dark:text-slate-300">
                 {myJob.role}
+                {isCrewJobFlagman(myJob) && (
+                  <Flag
+                    className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                    aria-label="Flagman"
+                  />
+                )}
               </span>
               <span className="text-slate-400">·</span>
               <span className="max-w-[140px] truncate text-slate-600 dark:text-slate-400 sm:max-w-[190px]">
@@ -1115,7 +1409,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                         autoFocus
                         value={jobQuery}
                         onChange={(e) => setJobQuery(e.target.value)}
-                        placeholder="Search symbol DO-01, train 6612, or terminal..."
+                        placeholder="Search symbol DO-01, role CO, Flagman, train 6612..."
                         className="w-full rounded-md border border-slate-200 bg-slate-50 py-2 pl-8 pr-3 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:py-1.5 sm:text-sm"
                       />
                     </div>
@@ -1147,14 +1441,20 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                               <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
                                 {j.symbol}
                               </span>
-                              <span className="font-mono text-xs text-slate-500">{j.role}</span>
+                              <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500">
+                                {j.role}
+                                {isCrewJobFlagman(j) && (
+                                  <Flag
+                                    className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                    aria-label="Flagman"
+                                  />
+                                )}
+                              </span>
                               <span className="text-xs text-slate-400">·</span>
                               <span className="truncate text-xs text-slate-500">{j.terminal}</span>
-                              {jobDiv !== activeDivision && (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                                  {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
-                                </span>
-                              )}
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
+                              </span>
                               {pickerPending.isPending && (
                                 <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
                                   <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -1192,6 +1492,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <Star className={`h-4 w-4 ${isPinnedMyJob ? 'fill-current' : ''}`} />
             Save Job
           </button>
+
+          {myJobButton}
         </div>
 
         {/* Date Picker */}
@@ -1241,6 +1543,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         </div>
       </div>
 
+      {divisionBanner}
+
       {/* Dominant Focal Anchor: Selected Day's Resolved Assignment */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="border-b border-slate-200 px-6 py-3.5 text-center dark:border-slate-800">
@@ -1261,8 +1565,14 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </div>
 
             <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-              <h3 className="font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-                {activeJob.symbol} {activeJob.role}
+              <h3 className="inline-flex items-center gap-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                <span>{activeJob.symbol} {activeJob.role}</span>
+                {isEffectiveFlagman && (
+                  <Flag
+                    className="h-5 w-5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                    aria-label="Flagman"
+                  />
+                )}
               </h3>
               <span className="text-base font-medium text-slate-600 dark:text-slate-300">
                 {formatReadableDate(resolvedToday.date)}
@@ -1283,11 +1593,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         )}
 
         {/* Key Operational Readout Row */}
-        <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-5 md:divide-x md:divide-y-0">
-          <div className="px-5 py-4">
+        <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
+          <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
             <div
-              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
                 isTodayOnDutyMissing
                   ? 'text-red-600 dark:text-red-400'
                   : 'text-slate-900 dark:text-white'
@@ -1296,33 +1606,62 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               {resolvedToday.onDuty || '—'}
             </div>
           </div>
-          <div className="px-5 py-4">
+          <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
             <div
-              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
-                isTodayOffDutyMissing
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-slate-900 dark:text-white'
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
+                isDailyWorkingFlagman
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : isTodayOffDutyMissing
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-slate-900 dark:text-white'
               }`}
             >
               {resolvedOffDuty || '—'}
             </div>
           </div>
-          <div className="px-5 py-4">
+          <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Total Hours
             </div>
-            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white xl:text-2xl">
               {resolvedTotalHours}
             </div>
+            {resolvedTotalDecimalHours && (
+              <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {resolvedTotalDecimalHours}
+              </div>
+            )}
           </div>
-          <div className="px-5 py-4">
+          <div className="px-4 py-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Paid Hours{' '}
+              <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                (Normalized)
+              </span>
+            </div>
+            <div
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
+                isDailyWorkingFlagman
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {resolvedPaidHours}
+            </div>
+            {resolvedPaidDecimalHours && (
+              <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {resolvedPaidDecimalHours}
+              </div>
+            )}
+          </div>
+          <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">HOS Type</div>
-            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white sm:text-2xl">
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white xl:text-2xl">
               {resolvedToday.hos || '—'}
             </div>
           </div>
-          <div className="px-5 py-4">
+          <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Relief Days</div>
             <div className="mt-1 font-mono text-base font-medium text-slate-900 dark:text-slate-100">
               {activeJob.reliefDaysLabel || 'None'}
@@ -1333,7 +1672,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         </div>
 
-        {showTodayIncompleteError && (
+        {useActiveFlagFallback ? (
+          <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+            <span>Flag</span>
+          </div>
+        ) : showTodayIncompleteError ? (
           <div
             role="alert"
             className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -1341,7 +1684,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
             <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
           </div>
-        )}
+        ) : null}
 
         {/* Assignment Breakdown Section */}
         <div className="px-6 py-5">
@@ -1360,7 +1703,9 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           )}
 
           {/* Structured Train Numbers & Station Stops List (dash-delimited) */}
-          {resolvedLegs.length > 0 && resolvedLegs[0].leg.kind !== 'INSTRUCTION' && (
+          {!useActiveFlagFallback &&
+            resolvedLegs.length > 0 &&
+            resolvedLegs[0].leg.kind !== 'INSTRUCTION' && (
             <div className="mt-5">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -1467,6 +1812,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                     {lookup.yardMove.toTrain ? ` · For Train ${lookup.yardMove.toTrain}` : ''}
                                   </div>
                                 </div>
+                              ) : lookup.fixedDurationMinutes ? (
+                                <div className="font-medium text-slate-700 dark:text-slate-300">
+                                  {lookup.modifierNote || task.label}
+                                </div>
                               ) : (
                                 <div className="text-slate-500 dark:text-slate-400">
                                   {lookup.modifierNote || task.label}
@@ -1485,7 +1834,9 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   ? `${stopCount} stops`
                                   : lookup.yardMove
                                     ? 'Move'
-                                    : 'Info'}
+                                    : lookup.fixedDurationMinutes
+                                      ? formatDurationMinutes(lookup.fixedDurationMinutes)
+                                      : 'Info'}
                                 {otherCrewCount > 0 && (
                                   <span className="text-slate-500 dark:text-slate-400">
                                     · {otherCrewCount} {otherCrewCount === 1 ? 'job' : 'jobs'}
@@ -1541,6 +1892,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           )}
         </div>
       </section>
+      </div>
 
       {/* 7-Day Weekly Schedule Grid */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -1552,17 +1904,58 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h3 className="font-mono text-base font-semibold text-slate-900 dark:text-white">
-                {myJob.symbol} {myJob.role}
+              <h3 className="inline-flex items-center gap-1.5 font-mono text-base font-semibold text-slate-900 dark:text-white">
+                <span>{myJob.symbol} {myJob.role}</span>
+                {isMyJobFlagman && (
+                  <Flag
+                    className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                    aria-label="Flagman"
+                  />
+                )}
               </h3>
               <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                 ·
               </span>
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Paid Hours{' '}
+                <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                  (Normalized)
+                </span>
+                :{' '}
+                <span
+                  className={`font-mono text-sm font-semibold tabular-nums ${
+                    useMyJobFlagFallback
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {weeklyPaidHours}
+                </span>
+                {weeklyPaidDecimalHours && (
+                  <span className="ml-1.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                    ({weeklyPaidDecimalHours})
+                  </span>
+                )}
+              </span>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Overtime:{' '}
-                <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                <span
+                  className={`font-mono text-sm font-semibold tabular-nums ${
+                    useMyJobFlagFallback
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
                   {weeklyOvertimeHours}
                 </span>
+                {hasWorkingHolidayInWeek && (
+                  <span className="ml-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                    Holiday
+                  </span>
+                )}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -1599,7 +1992,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         )}
 
-        {hasIncompleteWeekRow && (
+        {useMyJobFlagFallback ? (
+          <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+            <span>Flag</span>
+          </div>
+        ) : hasIncompleteWeekRow ? (
           <div
             role="alert"
             className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -1607,7 +2004,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
             <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
           </div>
-        )}
+        ) : null}
 
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
@@ -1624,13 +2021,20 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours, isIncomplete }) => {
+              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours, isIncomplete, usesFlagFallback: isRowFlagFallback }) => {
                 const isSelected = row.date === selectedDate;
                 const isToday = row.date === todayStr;
+                const isRowWorking =
+                  row.status !== 'RELIEF' &&
+                  row.status !== 'UNSCHEDULED' &&
+                  row.status !== 'HOLIDAY_OFF';
                 const rowOnDutyMissing =
-                  row.status !== 'RELIEF' && row.status !== 'UNSCHEDULED' && !hasValidDutyTime(row.onDuty);
+                  !isRowFlagFallback && isRowWorking && !hasValidDutyTime(row.onDuty);
                 const rowOffDutyMissing =
-                  row.status !== 'RELIEF' && row.status !== 'UNSCHEDULED' && !hasValidDutyTime(rowOffDuty);
+                  !isRowFlagFallback &&
+                  isRowWorking &&
+                  rowOffDuty !== 'Drill' &&
+                  !hasValidDutyTime(rowOffDuty);
                 return (
                   <tr
                     key={row.date}
@@ -1663,9 +2067,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     </td>
                     <td
                       className={`whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums ${
-                        rowOffDutyMissing
-                          ? 'text-red-600 dark:text-red-400'
-                          : 'text-slate-700 dark:text-slate-300'
+                        isRowWorking && isRowFlagFallback
+                          ? 'font-semibold text-amber-700 dark:text-amber-400'
+                          : rowOffDutyMissing
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {rowOffDuty || '—'}
@@ -1690,9 +2096,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                         </span>
                       ) : row.status === 'HOLIDAY' ? (
                         <span className="font-medium text-amber-700 dark:text-amber-400">
+                          <span className="text-emerald-700 dark:text-emerald-400">Scheduled</span>{' '}
                           Holiday · {row.holidayName}
                         </span>
-                      ) : row.status === 'RELIEF' ? (
+                      ) : row.status === 'HOLIDAY_OFF' || row.status === 'RELIEF' ? (
                         <span className="text-slate-500 dark:text-slate-400">Relief Day</span>
                       ) : (
                         <span className="text-slate-400">Unscheduled</span>
@@ -1730,12 +2137,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     {todayPendingInfo.shortLabel}
                   </span>
                 )}
-                {hasIncompleteRegularRow && (
+                {useActiveFlagFallback ? (
+                  <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                    Flag
+                  </span>
+                ) : hasIncompleteRegularRow ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     Incomplete
                   </span>
-                )}
+                ) : null}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Relief Days:{' '}
@@ -1759,7 +2170,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <span>{todayPendingInfo.warningMessage}</span>
                 </div>
               )}
-              {hasIncompleteRegularRow && (
+              {useActiveFlagFallback ? (
+                <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+                  <span>Flag</span>
+                </div>
+              ) : hasIncompleteRegularRow ? (
                 <div
                   role="alert"
                   className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -1767,7 +2182,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                   <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
                 </div>
-              )}
+              ) : null}
               {regularScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No regular weekly assignments listed for {activeJob.symbol} ({activeJob.role}).
@@ -1787,8 +2202,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {regularScheduleRows.map(({ rule: r, rowOffDuty, rowTotalHours }) => {
-                        const rowOnDutyMissing = !hasValidDutyTime(r.onDuty);
-                        const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
+                        const rowOnDutyMissing = !useActiveFlagFallback && !hasValidDutyTime(r.onDuty);
+                        const rowOffDutyMissing =
+                          !useActiveFlagFallback &&
+                          rowOffDuty !== 'Drill' &&
+                          !hasValidDutyTime(rowOffDuty);
                         return (
                           <tr key={r.id}>
                             <td
@@ -1802,9 +2220,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             </td>
                             <td
                               className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
-                                rowOffDutyMissing
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-slate-700 dark:text-slate-300'
+                                useActiveFlagFallback
+                                  ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                  : rowOffDutyMissing
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
                               {rowOffDuty || '—'}
@@ -1848,12 +2268,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Holiday Schedule
                 </h3>
-                {hasIncompleteHolidayRow && (
+                {useActiveFlagFallback && holidayScheduleRows.length > 0 ? (
+                  <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                    Flag
+                  </span>
+                ) : hasIncompleteHolidayRow ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     Incomplete
                   </span>
-                )}
+                ) : null}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Working Holidays:{' '}
@@ -1871,7 +2295,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
           {holidayScheduleOpen && (
             <>
-              {hasIncompleteHolidayRow && (
+              {useActiveFlagFallback && holidayScheduleRows.length > 0 ? (
+                <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+                  <span>Flag</span>
+                </div>
+              ) : hasIncompleteHolidayRow ? (
                 <div
                   role="alert"
                   className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -1879,7 +2307,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                   <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
                 </div>
-              )}
+              ) : null}
               {holidayScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No holiday overrides listed on the crewboard for {activeJob.symbol} ({activeJob.role}).
@@ -1899,8 +2327,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {holidayScheduleRows.map(({ rule: h, rowOffDuty, rowTotalHours }) => {
-                        const rowOnDutyMissing = !hasValidDutyTime(h.onDuty);
-                        const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
+                        const rowOnDutyMissing = !useActiveFlagFallback && !hasValidDutyTime(h.onDuty);
+                        const rowOffDutyMissing =
+                          !useActiveFlagFallback &&
+                          rowOffDuty !== 'Drill' &&
+                          !hasValidDutyTime(rowOffDuty);
                         return (
                           <tr key={h.id}>
                             <td className="whitespace-nowrap px-6 py-2.5 font-medium text-slate-900 dark:text-slate-100">
@@ -1917,9 +2348,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             </td>
                             <td
                               className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
-                                rowOffDutyMissing
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-slate-700 dark:text-slate-300'
+                                useActiveFlagFallback
+                                  ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                  : rowOffDutyMissing
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
                               {rowOffDuty || '—'}

@@ -472,11 +472,15 @@ export const STANDARD_HOLIDAYS = [
   'MLK Day',
   'Presidents Day',
   'Memorial Day',
+  'Juneteenth',
   'Independence Day',
   'Labor Day',
+  "Veterans' Day",
   'Thanksgiving Day',
   'Day After Thanksgiving',
+  'Christmas Eve',
   'Christmas Day',
+  "New Year's Eve",
 ];
 
 function normalizeDayToken(tok: string): DayCode | null {
@@ -576,9 +580,13 @@ export function canonicalizeHolidayName(raw: string): string {
   if (s.includes('day after thanksgiving')) return 'Day After Thanksgiving';
   if (s.includes('thanksgiving')) return 'Thanksgiving Day';
   if (s.includes('memorial')) return 'Memorial Day';
+  if (s.includes('juneteenth')) return 'Juneteenth';
   if (s.includes('independence')) return 'Independence Day';
   if (s.includes('labor')) return 'Labor Day';
+  if (s.includes('veteran')) return "Veterans' Day";
+  if (s.includes('christmas') && s.includes('eve')) return 'Christmas Eve';
   if (s.includes('christmas')) return 'Christmas Day';
+  if (s.includes('new year') && s.includes('eve')) return "New Year's Eve";
   if (s.includes('new year')) return 'New Years Day';
   if (s.includes('mlk') || s.includes('martin luther')) return 'MLK Day';
   if (s.includes('president')) return 'Presidents Day';
@@ -589,8 +597,10 @@ export function isHolidayLabel(raw: string): boolean {
   const s = raw.toLowerCase();
   return (
     s.includes('memorial') ||
+    s.includes('juneteenth') ||
     s.includes('independence') ||
     s.includes('labor') ||
+    s.includes('veteran') ||
     s.includes('thanksgiving') ||
     s.includes('christmas') ||
     s.includes('new year') ||
@@ -746,7 +756,7 @@ function joinTokens(items: PdfTextItem[]): string {
       out += ' ' + cur;
     }
   }
-  return out.replace(/\s+/g, ' ').trim();
+  return out.replace(/[\u00A0\u2007\u202F]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function makeUniqueJobId(symbol: string, role: string, existingIds: Set<string>): string {
@@ -764,7 +774,65 @@ function makeUniqueJobId(symbol: string, role: string, existingIds: Set<string>)
 
 const ROAD_SYMBOL_RE = /^[A-Z]{2}-\d{2,3}$/;
 const EXTRA_SYMBOL_RE = /^O[A-Z]{3,5}\d+$/;
-const ROLE_RE = /^(CO|AC|TC|COND)$/;
+export const ROLE_TOKEN_SRC =
+  '(?:(?:CO|COND|AC|TC)(?:\\s*[\\/-]\\s*FL(?:G|AG(?:MAN)?)?|\\s+FL(?:G|AG(?:MAN)?)?|\\(\\s*FL(?:G|AG(?:MAN)?)?\\s*\\))|CONDUCTOR(?:\\s*[\\/-]?\\s*FL(?:G|AG(?:MAN)?)?)?|ASSISTANT\\s+CONDUCTOR|TICKET\\s+COLLECTOR|FL(?:G|AGMAN)|CO|COND|AC|TC)';
+export const ROLE_RE = new RegExp(`^${ROLE_TOKEN_SRC}$`, 'i');
+const LEADING_ROLE_STRICT_RE = new RegExp(`^(${ROLE_TOKEN_SRC})(?=\\s|$|:|\\))`, 'i');
+
+export function isFlagmanRole(rawRole: string | undefined | null): boolean {
+  const upper = (rawRole || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!upper) return false;
+  return (
+    upper === 'FL' ||
+    upper === 'FLG' ||
+    upper === 'FLAG' ||
+    upper === 'FLAGMAN' ||
+    /^(?:CO|COND|AC|TC|CONDUCTOR)\s*[\/\-(\s]\s*FL(?:G|AG(?:MAN)?)?\)?$/.test(upper) ||
+    /\bFLAG(?:MAN)?\b/.test(upper)
+  );
+}
+
+export function isCrewJobFlagman(
+  job: Pick<CrewJob, 'role' | 'isFlagman'> | null | undefined
+): boolean {
+  return Boolean(job && (job.isFlagman || isFlagmanRole(job.role)));
+}
+
+export function normalizeCrewRole(rawRole: string | undefined | null): string {
+  const upper = (rawRole || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!upper) return '';
+  if (
+    upper === 'CO' ||
+    upper === 'COND' ||
+    upper === 'CONDUCTOR' ||
+    isFlagmanRole(upper)
+  ) {
+    return 'CO';
+  }
+  if (upper === 'AC' || upper === 'ASSISTANT CONDUCTOR') return 'AC';
+  if (upper === 'TC' || upper === 'TICKET COLLECTOR') return 'TC';
+  return upper;
+}
+
+export function extractLeadingCrewRole(text: string): {
+  role: string | null;
+  isFlagman: boolean;
+  rest: string;
+  rawToken: string;
+} {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return { role: null, isFlagman: false, rest: '', rawToken: '' };
+  const m = trimmed.match(LEADING_ROLE_STRICT_RE);
+  if (!m) return { role: null, isFlagman: false, rest: trimmed, rawToken: '' };
+  const role = normalizeCrewRole(m[1]);
+  const isFlagman = isFlagmanRole(m[1]);
+  const rest = trimmed.slice(m[0].length).replace(/^[\s:)]+/, '').trim();
+  return { role: role || null, isFlagman, rest, rawToken: m[1] };
+}
+
+export function stripLeadingCrewRole(text: string): string {
+  return extractLeadingCrewRole(text).rest;
+}
 const TIME_RE = /^\d{1,2}\s*:\s*\d{2}\s*(A\.?M\.?|P\.?M\.?)$/i;
 const INLINE_TIME_RE = /\b\d{1,2}\s*:\s*\d{2}\s*(?:A\.?M\.?|P\.?M\.?)\b/i;
 const HOS_RE = /^\([0-9A-Za-z]+\)$/;
@@ -853,7 +921,7 @@ export function normalizeColumnarFields(params: {
 }
 
 export const HOLIDAY_EXPR_SRC =
-  "(?:MLK(?:(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day))?|Martin\\s+Luther\\s+King(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day)|President(?:['’]?s|s['’]?)?\\s+Day|Memorial\\s+Day|Independence\\s+Day|Labor\\s+Day|Day\\s+After\\s+Thanksgiving|Thanksgiving\\s+Day|Christmas\\s+Day|New\\s+Year(?:['’]?s|s['’]?)?\\s+Day)";
+  "(?:MLK(?:(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day))?|Martin\\s+Luther\\s+King(?:\\s+Jr\\.?)?(?:['’]s)?\\s+(?:Birthday|Day)|President(?:['’]?s|s['’]?)?\\s+Day|Memorial\\s+Day|Juneteenth|Independence\\s+Day|Labor\\s+Day|Veteran(?:['’]?s|s['’]?)?\\s+Day|Day\\s+After\\s+Thanksgiving|Thanksgiving\\s+Day|Christmas\\s+Eve|Christmas\\s+Day|New\\s+Year(?:['’]?s|s['’]?)?\\s+Eve|New\\s+Year(?:['’]?s|s['’]?)?\\s+Day)";
 
 const WORKING_HOLIDAYS_HEADER_RE = /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\*{0,3}$/i;
 
@@ -898,7 +966,17 @@ function backfillEmptyHolidayRules(job: CrewJob) {
   });
 }
 
-function extractInlineFraHos(line: string): {
+export const SHIFT_DURATION_NOTE_RE =
+  /(?:^|[^\d:])\(?\s*\d{1,2}(?:\s*-?\s*(?:½|1\/2|¼|1\/4|¾|3\/4)|\.\d{1,2}|:\d{2})?\s*\)?\s*-?\s*(?:hours?|hrs?)\b|\b(?:four|five|six|seven|eight|nine|ten|eleven|twelve)\s*-?\s*(?:hours?|hrs?)\b/i;
+
+export function hasShiftDurationNoteLine(line: string): boolean {
+  return SHIFT_DURATION_NOTE_RE.test(line);
+}
+
+const FRA_CLAUSE_RE =
+  /\*{0,3}\s*FRA\s*-?\s*H\.?O\.?S\.?(?:\s*(?:["'][^"']*["']|Type\s*[12]\b|["']?Type\b))?/i;
+
+export function extractInlineFraHos(line: string): {
   hasFra: boolean;
   fraText: string;
   hosTag: string;
@@ -907,11 +985,15 @@ function extractInlineFraHos(line: string): {
   if (!/FRA\s*-?\s*H\.?O\.?S/i.test(line)) {
     return { hasFra: false, fraText: '', hosTag: '', withoutFra: line.trim() };
   }
-  const fraM = line.match(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S\.?\s*(?:["']([^"']+)["']|(Type\s*[12]))/i);
+  const fraM = line.match(/\*{0,3}\s*FRA\s*-?\s*H\.?O\.?S\.?\s*(?:["']([^"']+)["']|(Type\s*[12]))/i);
   const typeLabel = fraM ? (fraM[1] || fraM[2] || '').trim() : '';
   const fraText = typeLabel ? `FRA - H.O.S "${typeLabel}"` : line.replace(/^\*+\s*/, '').trim();
   const hosTag = typeLabel ? (/2/.test(typeLabel) ? '(2)' : '(1)') : '';
-  const withoutFra = line.replace(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S.*/i, '').trim();
+  const withoutFra = line
+    .replace(FRA_CLAUSE_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^\*+\s*$/, '')
+    .trim();
   return { hasFra: true, fraText, hosTag, withoutFra };
 }
 
@@ -1052,16 +1134,17 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
 
       // Start of new job block (supports standard Road symbols and overflow Extra symbols)
       const colSymCompact = colSymbol.replace(/\s+/g, '').toUpperCase();
-      const leadingSymM = fullLine.match(/^([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b/);
-      const detectedRoadSym = ROAD_SYMBOL_RE.test(colSymbol)
-        ? colSymbol
-        : leadingSymM && ROAD_SYMBOL_RE.test(leadingSymM[1])
-          ? leadingSymM[1]
+      const leadingSymM = fullLine.match(/^([A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\b/);
+      const leadingSymCompact = leadingSymM ? leadingSymM[1].replace(/\s+/g, '').toUpperCase() : '';
+      const detectedRoadSym = ROAD_SYMBOL_RE.test(colSymCompact)
+        ? colSymCompact
+        : leadingSymCompact && ROAD_SYMBOL_RE.test(leadingSymCompact)
+          ? leadingSymCompact
           : null;
       const detectedExtraSym = EXTRA_SYMBOL_RE.test(colSymCompact)
         ? colSymCompact
-        : leadingSymM && EXTRA_SYMBOL_RE.test(leadingSymM[1])
-          ? leadingSymM[1]
+        : leadingSymCompact && EXTRA_SYMBOL_RE.test(leadingSymCompact)
+          ? leadingSymCompact
           : null;
 
       if (detectedRoadSym || detectedExtraSym) {
@@ -1089,17 +1172,50 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
 
       if (!currentJob) continue;
 
-      // Role marker in first column (CO, AC, TC, COND), even if time shifted into x < 110
-      const roleLeadToken = colSymbol.trim().split(/\s+/)[0]?.toUpperCase() || '';
-      if (ROLE_RE.test(roleLeadToken)) {
-        currentJob.role = roleLeadToken === 'COND' ? 'CO' : roleLeadToken;
+      // Role marker in first column (CO, AC, TC, COND, CO/FL, FL, FLAGMAN), even if time shifted into x < 110
+      const colWithoutSym =
+        detectedRoadSym || detectedExtraSym
+          ? colSymbol.replace(/^(?:[A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '').trim()
+          : colSymbol;
+      const { role: detectedColRole, isFlagman: colIsFlagman } = extractLeadingCrewRole(colWithoutSym);
+      if (detectedColRole) {
+        currentJob.role = detectedColRole;
+        if (colIsFlagman) currentJob.isFlagman = true;
+      } else {
+        const lineWithoutSym =
+          detectedRoadSym || detectedExtraSym
+            ? fullLine.replace(/^(?:[A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '').trim()
+            : fullLine;
+        const {
+          role: detectedLineRole,
+          isFlagman: lineIsFlagman,
+          rawToken: lineRawToken,
+        } = extractLeadingCrewRole(lineWithoutSym);
+        const isUppercaseRoleToken = Boolean(lineRawToken && lineRawToken === lineRawToken.toUpperCase());
+        if (
+          detectedLineRole &&
+          (isUppercaseRoleToken ||
+            lineIsFlagman ||
+            INLINE_TIME_RE.test(lineWithoutSym) ||
+            ROLE_RE.test(lineWithoutSym) ||
+            /FRA|RELIEF\s+DAYS|HOURS?|HRS?/i.test(lineWithoutSym))
+        ) {
+          currentJob.role = detectedLineRole;
+          if (lineIsFlagman) currentJob.isFlagman = true;
+        }
       }
 
-      // FRA HOS line (standalone footer OR inline suffix on an Extra/Road schedule line)
+      // FRA HOS line (standalone footer OR inline suffix on an Extra/Road/Yard schedule line)
       const fraInfo = extractInlineFraHos(fullLine);
       if (fraInfo.hasFra) {
         if (!INLINE_TIME_RE.test(fraInfo.withoutFra)) {
           currentJob.fraHosType = fraInfo.fraText;
+          const noteRemainder = stripLeadingCrewRole(
+            fraInfo.withoutFra.replace(/^(?:[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
+          );
+          if (noteRemainder && !currentJob.notes.includes(noteRemainder)) {
+            currentJob.notes.push(noteRemainder);
+          }
           inReliefContinuation = false;
           lastTarget = null;
           continue;
@@ -1109,11 +1225,22 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
         }
       }
 
-      const cleanAssignCol = colAssign.replace(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S.*/i, '').trim();
+      const cleanAssignCol = colAssign.replace(FRA_CLAUSE_RE, ' ').replace(/\s+/g, ' ').trim();
 
-      // Special note line (e.g. "**A/C ALSO T/C 6679(M-F)")
-      if (fullLine.startsWith('**') && !/FRA/i.test(fullLine)) {
-        currentJob.notes.push(fullLine.trim());
+      // Special note line (e.g. "**A/C ALSO T/C 6679(M-F)", "***ALL HOLIDAYS: ...", "10 hours/standard lunch")
+      if (
+        (fullLine.startsWith('**') && !/FRA/i.test(fullLine)) ||
+        (/\*\*\*ALL HOLIDAYS/i.test(fullLine) && !INLINE_TIME_RE.test(fullLine)) ||
+        (!INLINE_TIME_RE.test(fullLine) &&
+          !colOnDuty &&
+          hasShiftDurationNoteLine(fraInfo.withoutFra))
+      ) {
+        const noteText = stripLeadingCrewRole(
+          fraInfo.withoutFra.replace(/^(?:[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
+        );
+        if (noteText && !currentJob.notes.includes(noteText)) {
+          currentJob.notes.push(noteText);
+        }
         inReliefContinuation = false;
         continue;
       }
@@ -1186,10 +1313,9 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
 
       // Inline fallback when schedule time shifted left of x=110 or days/holiday shifted out of colDays
       if (INLINE_TIME_RE.test(fraInfo.withoutFra)) {
-        const strippedBody = fraInfo.withoutFra
-          .replace(/^(?:[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
-          .replace(/^(?:CO|AC|TC|COND)\b\s*/i, '')
-          .trim();
+        const strippedBody = stripLeadingCrewRole(
+          fraInfo.withoutFra.replace(/^(?:[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
+        );
         const inlineHolM = strippedBody.match(INLINE_HOLIDAY_EXPR_RE);
         if (inlineHolM) {
           inReliefContinuation = false;
@@ -1236,8 +1362,10 @@ export function parseCrewBoardPages(pages: PdfPageInput[]): {
       }
 
       // Wrapped continuation of assignment string on the next line (e.g. "SU6627", "0544", "XB33", "1872", "NY9225")
-      if (!colOnDuty && !colDays && !colHos && cleanAssignCol && lastTarget) {
-        let cont = cleanAssignCol.replace(/\uFFFD/g, '-').trim();
+      const effectiveColOnDuty = ROLE_RE.test(colOnDuty.trim()) ? '' : colOnDuty;
+      const effectiveAssignCol = stripLeadingCrewRole(cleanAssignCol);
+      if (!effectiveColOnDuty && !colDays && !colHos && (effectiveAssignCol || cleanAssignCol) && lastTarget) {
+        let cont = (effectiveAssignCol || cleanAssignCol).replace(/\uFFFD/g, '-').trim();
         const targetRule =
           lastTarget.type === 'regular'
             ? currentJob.regularSchedules[lastTarget.index]
@@ -1283,6 +1411,7 @@ function parseYardPage(
   let current: {
     symbol: string;
     role: string;
+    isFlagman?: boolean;
     terminal: string;
     schedRows: { onDuty: string; daysLabel: string; hos?: string }[];
     reliefDaysLabel: string;
@@ -1329,12 +1458,13 @@ function parseYardPage(
       };
     });
 
-    const role = current.role === 'COND' ? 'CO' : current.role || 'CO';
+    const role = normalizeCrewRole(current.role) || 'CO';
 
     jobs.push({
       id: makeUniqueJobId(current.symbol, role, existingIds),
       symbol: current.symbol,
       role,
+      ...(current.isFlagman ? { isFlagman: true } : {}),
       terminal: current.terminal,
       category: 'YARD',
       regularSchedules,
@@ -1417,14 +1547,18 @@ function parseYardPage(
         if (/FRA\s*-?\s*H\.?O\.?S/i.test(fullLine)) {
           const fraInfo = extractInlineFraHos(fullLine);
           if (fraInfo.hasFra) prevJob.fraHosType = fraInfo.fraText;
-          const hoursPart = fullLine.replace(/\*\*?\s*FRA.*/i, '').trim();
+          const hoursPart = stripLeadingCrewRole(fraInfo.withoutFra);
           if (hoursPart && !prevJob.notes.includes(hoursPart)) {
             prevJob.notes.push(hoursPart);
           }
           backfillEmptyHolidayRules(prevJob);
           continue;
         }
-        if (/\*\*\*ALL HOLIDAYS/i.test(fullLine) && !prevJob.notes.includes(fullLine.trim())) {
+        if (
+          (/\*\*\*ALL HOLIDAYS/i.test(fullLine) ||
+            (!INLINE_TIME_RE.test(fullLine) && hasShiftDurationNoteLine(fullLine))) &&
+          !prevJob.notes.includes(fullLine.trim())
+        ) {
           prevJob.notes.push(fullLine.trim());
           continue;
         }
@@ -1432,28 +1566,49 @@ function parseYardPage(
       continue;
     }
 
-    // Role on left (handles standalone "CO" or combined "CO 09:00 PM")
-    const leftLeadTok = leftSym.trim().split(/\s+/)[0]?.toUpperCase() || '';
-    if (ROLE_RE.test(leftLeadTok)) {
-      current.role = leftLeadTok;
+    // Role on left (handles standalone "CO", "CO/FL", "FLAGMAN" or combined "CO/FL 09:00 PM")
+    const leftWithoutSym = symMatch
+      ? leftSym.replace(/^[A-Z]{2}-\d{2,3}\b\s*/i, '').trim()
+      : leftSym;
+    const { role: leftRole, isFlagman: leftIsFlagman } = extractLeadingCrewRole(leftWithoutSym);
+    if (leftRole) {
+      current.role = leftRole;
+      if (leftIsFlagman) current.isFlagman = true;
+    } else if (symMatch) {
+      const lineAfterSym = fullLine.replace(/^[A-Z]{2}-\d{2,3}\b\s*/i, '').trim();
+      const { role: lineRole, isFlagman: lineIsFlagman } = extractLeadingCrewRole(lineAfterSym);
+      if (lineRole) {
+        current.role = lineRole;
+        if (lineIsFlagman) current.isFlagman = true;
+      }
     }
 
     // FRA HOS + hours line
     if (/FRA\s*-?\s*H\.?O\.?S/i.test(fullLine)) {
-      const fraM = fullLine.match(/(\*\*?\s*FRA\s*-?\s*H\.?O\.?S\.?\s*"[^"]+")/i);
-      if (fraM) {
-        current.fraHosType = fraM[1].replace(/^\*+\s*/, '').trim();
+      const fraInfo = extractInlineFraHos(fullLine);
+      if (fraInfo.hasFra) {
+        current.fraHosType = fraInfo.fraText;
       }
-      const hoursPart = fullLine.replace(/\*\*?\s*FRA.*/i, '').trim();
+      const hoursPart = stripLeadingCrewRole(
+        fraInfo.withoutFra.replace(/^(?:[A-Z]{2}-\d{2,3})\b\s*/i, '')
+      );
       if (hoursPart && !current.notes.includes(hoursPart)) {
         current.notes.push(hoursPart);
       }
       continue;
     }
 
-    // ALL HOLIDAYS note
-    if (/\*\*\*ALL HOLIDAYS/i.test(fullLine)) {
-      current.notes.push(fullLine.trim());
+    // ALL HOLIDAYS note or standalone shift-duration note line (e.g. "10 hours/standard lunch", "10 hours")
+    if (
+      /\*\*\*ALL HOLIDAYS/i.test(fullLine) ||
+      (!INLINE_TIME_RE.test(fullLine) &&
+        hasShiftDurationNoteLine(fullLine) &&
+        !/REPORT TO|YARDMASTER|YDMSTR|DIRECTED BY/i.test(fullLine))
+    ) {
+      const cleanedNote = stripLeadingCrewRole(fullLine.replace(/^(?:[A-Z]{2}-\d{2,3})\b\s*/i, ''));
+      if (cleanedNote && !current.notes.includes(cleanedNote)) {
+        current.notes.push(cleanedNote);
+      }
       continue;
     }
 
@@ -1489,10 +1644,9 @@ function parseYardPage(
 
     // Regular schedule time + days line (tolerant of x-drift, A.M./P.M., M-F, and optional (HOS))
     const restAfterSym = joinTokens(row.items.filter((i) => i.x >= 92));
-    const strippedFull = fullLine
-      .replace(/^[A-Z]{2}-\d{2,3}\b\s*/i, '')
-      .replace(/^(?:CO|AC|TC|COND)\b\s*/i, '')
-      .trim();
+    const strippedFull = stripLeadingCrewRole(
+      fullLine.replace(/^[A-Z]{2}-\d{2,3}\b\s*/i, '')
+    );
     const schedCandidate = /^\d{1,2}\s*:\s*\d{2}/.test(restAfterSym) ? restAfterSym : strippedFull;
     const schedMatch = schedCandidate.match(EXTRA_DAYS_EXPR_RE);
     if (schedMatch && !current.inHolidays) {
@@ -1644,16 +1798,21 @@ function parseExtraPage(
 
     if (!current) continue;
 
-    // Detect role whether standalone in left column or combined on the same line (e.g. "TC 08:48 AM SUN ..." or "ODOTX1 TC ...")
+    // Detect role whether standalone in left column or combined on the same line (e.g. "TC 08:48 AM SUN ...", "CO/FL ...", or "ODOTX1 TC ...")
     const afterLeadingSym = detectedSym
       ? fullLine.slice(detectedSym.length).trim()
       : fullLine.trim();
-    const leadingRoleM = afterLeadingSym.match(/^(CO|AC|TC|COND)\b/i);
-    if (ROLE_RE.test(leftSym)) {
-      current.role = leftSym === 'COND' ? 'CO' : leftSym;
-    } else if (leadingRoleM) {
-      const rTok = leadingRoleM[1].toUpperCase();
-      current.role = rTok === 'COND' ? 'CO' : rTok;
+    const { role: leftExtraRole, isFlagman: leftExtraFlagman } = extractLeadingCrewRole(leftSym);
+    const { role: leadingRoleM, isFlagman: leadingFlagman } = extractLeadingCrewRole(afterLeadingSym);
+    if (leftExtraRole) {
+      current.role = leftExtraRole;
+      if (leftExtraFlagman) current.isFlagman = true;
+    } else if (
+      leadingRoleM &&
+      (detectedSym || INLINE_TIME_RE.test(afterLeadingSym) || ROLE_RE.test(afterLeadingSym))
+    ) {
+      current.role = leadingRoleM;
+      if (leadingFlagman) current.isFlagman = true;
     }
 
     // Extract FRA HOS if present on line (quoted or unquoted Type 1 / Type 2)
@@ -1677,10 +1836,9 @@ function parseExtraPage(
     const restAfterSymCol = joinTokens(row.items.filter((i) => i.x >= 92))
       .replace(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S.*/i, '')
       .trim();
-    const strippedFromFull = withoutFra
-      .replace(/^O[A-Z]{3,5}\d+\b\s*/i, '')
-      .replace(/^(?:CO|AC|TC|COND)\b\s*/i, '')
-      .trim();
+    const strippedFromFull = stripLeadingCrewRole(
+      withoutFra.replace(/^O[A-Z]{3,5}\d+\b\s*/i, '')
+    );
     const candidateBody = INLINE_TIME_RE.test(restAfterSymCol) && /^\d{1,2}\s*:\s*\d{2}/.test(restAfterSymCol)
       ? restAfterSymCol
       : strippedFromFull;
@@ -1722,10 +1880,13 @@ function parseExtraPage(
       continue;
     }
 
-    // Notes lines like "***MUST BE YARD QUALIFIED***", "WO# LO51869", "10 ½ hours/standard lunch"
-    if (/MUST BE|WO#|hours\//i.test(withoutFra)) {
-      const note = withoutFra.replace(/^(CO|AC|TC|COND)\s+/i, '').trim();
-      if (note) current.notes.push(note);
+    // Notes lines like "***MUST BE YARD QUALIFIED***", "WO# LO51869", "10 ½ hours/standard lunch", "10 hours"
+    if (
+      /MUST BE|WO#|ALL\s+HOLIDAYS/i.test(withoutFra) ||
+      (!INLINE_TIME_RE.test(withoutFra) && hasShiftDurationNoteLine(withoutFra))
+    ) {
+      const note = stripLeadingCrewRole(withoutFra.replace(/^O[A-Z]{3,5}\d+\b\s*/i, ''));
+      if (note && !current.notes.includes(note)) current.notes.push(note);
       // Backfill HOS tag onto extra yard regular schedule if missing
       if (hosTag && current.regularSchedules.length > 0) {
         current.regularSchedules.forEach((r) => {
@@ -1853,10 +2014,11 @@ export function parsePlainTextCrewBoard(text: string, defaultTerminal = 'CUSTOM'
       };
       const restBody = (startMatch[2] || '').trim();
       if (restBody) {
-        const leadRole = restBody.match(/^(CO|AC|TC|COND)(?:\s+(.*))?$/);
+        const { role: leadRole, isFlagman: leadFlagman, rest: afterRole } = extractLeadingCrewRole(restBody);
         if (leadRole) {
-          current.role = leadRole[1] === 'COND' ? 'CO' : leadRole[1];
-          if (leadRole[2]) parseBodyLine(current, leadRole[2]);
+          current.role = leadRole;
+          if (leadFlagman) current.isFlagman = true;
+          if (afterRole) parseBodyLine(current, afterRole);
         } else {
           parseBodyLine(current, restBody);
         }
@@ -1866,11 +2028,12 @@ export function parsePlainTextCrewBoard(text: string, defaultTerminal = 'CUSTOM'
 
     if (!current) continue;
 
-    // Role prefix e.g. "CO 05:08 AM FRI (1) 6610-6613"
-    const roleMatch = line.match(/^(CO|AC|TC|COND)(?:\s+(.*))?$/);
-    if (roleMatch) {
-      current.role = roleMatch[1] === 'COND' ? 'CO' : roleMatch[1];
-      if (roleMatch[2]) parseBodyLine(current, roleMatch[2]);
+    // Role prefix e.g. "CO 05:08 AM FRI (1) 6610-6613" or "CO/FL 05:08 AM FRI ..."
+    const { role: lineRole, isFlagman: lineFlagman, rest: afterLineRole } = extractLeadingCrewRole(line);
+    if (lineRole) {
+      current.role = lineRole;
+      if (lineFlagman) current.isFlagman = true;
+      if (afterLineRole) parseBodyLine(current, afterLineRole);
       continue;
     }
 
@@ -1886,6 +2049,10 @@ function parseBodyLine(job: CrewJob, body: string) {
   if (fraInfo.hasFra) {
     if (!INLINE_TIME_RE.test(fraInfo.withoutFra)) {
       job.fraHosType = fraInfo.fraText;
+      const noteRem = stripLeadingCrewRole(fraInfo.withoutFra);
+      if (noteRem && !job.notes.includes(noteRem)) {
+        job.notes.push(noteRem);
+      }
       return;
     }
     if (!job.fraHosType) {
@@ -1974,7 +2141,13 @@ function parseBodyLine(job: CrewJob, body: string) {
     return;
   }
 
-  if (cleanBody.startsWith('**')) {
-    job.notes.push(cleanBody);
+  if (
+    cleanBody.startsWith('**') ||
+    /\*\*\*ALL HOLIDAYS/i.test(cleanBody) ||
+    hasShiftDurationNoteLine(cleanBody)
+  ) {
+    if (!job.notes.includes(cleanBody)) {
+      job.notes.push(cleanBody);
+    }
   }
 }

@@ -1,6 +1,10 @@
 import { ALL_DAYS, CrewJob, DateOverride, DayCode, ResolvedDailySchedule } from '../types/schedule';
 import { isBulletinInEffectOnDate } from './bulletinNumber';
-import { canonicalizeHolidayName, extractLeadingHosFromAssignment } from './crewboardParser';
+import {
+  canonicalizeHolidayName,
+  extractLeadingHosFromAssignment,
+  normalizeCrewRole,
+} from './crewboardParser';
 import { effectiveDateToIso, isoDateToUs } from './effectiveDate';
 
 export function toISODate(date: Date): string {
@@ -76,6 +80,13 @@ export interface HolidayDateEntry {
   name: string;
 }
 
+const REGULAR_SERVICE_HOLIDAYS = new Set([
+  'juneteenth',
+  "veterans' day",
+  'christmas eve',
+  "new year's eve",
+]);
+
 export function getHolidaysForYear(year: number): HolidayDateEntry[] {
   const cached = HOLIDAYS_BY_YEAR_CACHE.get(year);
   if (cached) return cached;
@@ -89,11 +100,15 @@ export function getHolidaysForYear(year: number): HolidayDateEntry[] {
     { date: toISODate(nthWeekdayOfMonth(year, 0, 1, 3)), name: 'MLK Day' },
     { date: toISODate(nthWeekdayOfMonth(year, 1, 1, 3)), name: 'Presidents Day' },
     { date: toISODate(lastWeekdayOfMonth(year, 4, 1)), name: 'Memorial Day' },
+    { date: toISODate(new Date(year, 5, 19)), name: 'Juneteenth' },
     { date: toISODate(new Date(year, 6, 4)), name: 'Independence Day' },
     { date: toISODate(nthWeekdayOfMonth(year, 8, 1, 1)), name: 'Labor Day' },
+    { date: toISODate(new Date(year, 10, 11)), name: "Veterans' Day" },
     { date: toISODate(thanksgiving), name: 'Thanksgiving Day' },
     { date: toISODate(dayAfterThanksgiving), name: 'Day After Thanksgiving' },
+    { date: toISODate(new Date(year, 11, 24)), name: 'Christmas Eve' },
     { date: toISODate(new Date(year, 11, 25)), name: 'Christmas Day' },
+    { date: toISODate(new Date(year, 11, 31)), name: "New Year's Eve" },
   ];
   HOLIDAYS_BY_YEAR_CACHE.set(year, list);
   return list;
@@ -252,9 +267,15 @@ export function calculateDurationMinutes(
 
 export function formatDurationMinutes(totalMinutes: number | null): string {
   if (totalMinutes === null || !Number.isFinite(totalMinutes) || totalMinutes < 0) return '—';
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
+  const rounded = Math.round(totalMinutes);
+  const hours = Math.floor(rounded / 60);
+  const minutes = rounded % 60;
   return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+}
+
+export function formatDecimalHours(totalMinutes: number | null): string | null {
+  if (totalMinutes === null || !Number.isFinite(totalMinutes) || totalMinutes < 0) return null;
+  return `${(totalMinutes / 60).toFixed(2)} hrs`;
 }
 
 /**
@@ -265,68 +286,247 @@ export function calculateTotalHours(
   onDuty?: string | null,
   offDuty?: string | null
 ): string {
+  if (offDuty?.trim().toLowerCase() === 'drill') return 'Drill';
   return formatDurationMinutes(calculateDurationMinutes(onDuty, offDuty));
 }
 
+export const HOLIDAY_OFF_MINUTES = 480;
+
+export interface DailyOvertimeInput {
+  durationMinutes: number | null;
+  isHoliday?: boolean;
+  isWorking?: boolean;
+}
+
+/**
+ * Calculates daily overtime minutes:
+ * - Working on a holiday: Total Hours = overtime (entire worked duration counts as OT).
+ * - Not working on a holiday (8h straight holiday pay): 0 overtime minutes.
+ * - Regular working day: time worked over 8 hours (480 minutes).
+ */
+export function calculateDailyOvertimeMinutes(
+  durationMinutes: number | null,
+  options?: { isHoliday?: boolean; isWorking?: boolean }
+): number | null {
+  if (durationMinutes === null || !Number.isFinite(durationMinutes)) return null;
+  const isWorking = options?.isWorking ?? true;
+  if (!isWorking) return 0;
+  if (options?.isHoliday) {
+    return Math.max(0, durationMinutes);
+  }
+  return durationMinutes > 480 ? durationMinutes - 480 : 0;
+}
+
+/**
+ * Calculates normalized paid minutes for a single day:
+ * (Daily Overtime × 1.5) + 8 hours (480 minutes).
+ */
+export function calculatePaidHoursMinutes(
+  durationMinutes: number | null,
+  options?: { isHoliday?: boolean; isWorking?: boolean }
+): number | null {
+  const dailyOt = calculateDailyOvertimeMinutes(durationMinutes, options);
+  if (dailyOt === null) return null;
+  return dailyOt * 1.5 + 480;
+}
+
 export function calculateWeeklyOvertimeMinutes(
-  dailyDurations: Array<number | null>
+  dailyInputs: Array<number | null | DailyOvertimeInput>
 ): number | null {
   let overtimeMinutes = 0;
   let countedDays = 0;
-  for (const durationMinutes of dailyDurations) {
-    if (durationMinutes !== null && Number.isFinite(durationMinutes)) {
-      countedDays += 1;
-      if (durationMinutes > 480) {
-        overtimeMinutes += durationMinutes - 480;
+  for (const entry of dailyInputs) {
+    if (entry === null) continue;
+    if (typeof entry === 'number') {
+      if (Number.isFinite(entry)) {
+        countedDays += 1;
+        if (entry > 480) {
+          overtimeMinutes += entry - 480;
+        }
+      }
+    } else {
+      const dayOt = calculateDailyOvertimeMinutes(entry.durationMinutes, {
+        isHoliday: entry.isHoliday,
+        isWorking: entry.isWorking,
+      });
+      if (dayOt !== null) {
+        countedDays += 1;
+        overtimeMinutes += dayOt;
       }
     }
   }
   return countedDays > 0 ? overtimeMinutes : null;
 }
 
-function extractHoursDurationMinutes(text: string): number | null {
-  if (!text) return null;
+const SPELLED_SHIFT_HOURS: Record<string, number> = {
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+};
 
-  // e.g. "9 ½ hours", "11 1/2 hours", "10¼ hrs", "8 3/4 hours"
-  const mixedMatch = text.match(
-    /(\d{1,2})\s*(½|1\/2|¼|1\/4|¾|3\/4)\s*(?:hours?|hrs?)\b/i
+function parseFractionMinutes(frac: string): number {
+  const compact = frac.replace(/\s+/g, '');
+  if (compact === '½' || compact === '1/2') return 30;
+  if (compact === '¼' || compact === '1/4') return 15;
+  if (compact === '¾' || compact === '3/4') return 45;
+  return 0;
+}
+
+const STANDARD_LUNCH_CLAUSE_RE =
+  /(?:0?\.\d{1,2}|½|1\s*\/\s*2|¼|1\s*\/\s*4|¾|3\s*\/\s*4|\d{1,2})\s*-?\s*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\.?\s*(?:lunch|meal|break)\b/gi;
+
+const STANDALONE_NO_LUNCH_BONUS_RE =
+  /(0?\.\d{1,2}|½|1\s*\/\s*2|¼|1\s*\/\s*4|¾|3\s*\/\s*4|\d{1,2})\s*-?\s*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\.?\s*(?:no\s+(?:lunch|meal))\b/gi;
+
+function parseDurationTokenMinutes(numToken: string, unitToken: string): number {
+  const normalizedUnit = unitToken.toLowerCase();
+  if (/^\d?\.\d+$/.test(numToken)) {
+    return Math.round(parseFloat(numToken) * 60);
+  }
+  if (/[½¼¾/]/.test(numToken)) {
+    return parseFractionMinutes(numToken);
+  }
+  const n = parseInt(numToken, 10);
+  return normalizedUnit.startsWith('h') ? n * 60 : n;
+}
+
+function extractShiftAndNoLunchBonus(text: string): {
+  baseMinutes: number | null;
+  bonusMinutes: number;
+} {
+  if (!text) return { baseMinutes: null, bonusMinutes: 0 };
+
+  const normalized = text.replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-');
+
+  // 1. Strip standard lunch/meal/break duration clauses (e.g. "1 hour lunch", "½ hr lunch", "30 min lunch")
+  // so they are never mistaken for the total shift duration.
+  let afterLunchStrip = '';
+  let lunchLastIdx = 0;
+  for (const m of normalized.matchAll(STANDARD_LUNCH_CLAUSE_RE)) {
+    const idx = m.index ?? 0;
+    const before = normalized.slice(0, idx);
+    const numMatch = m[0].match(/^(0?\.\d{1,2}|½|1\s*\/\s*2|¼|1\s*\/\s*4|¾|3\s*\/\s*4|\d{1,2})/);
+    const clauseMins = numMatch ? parseDurationTokenMinutes(numMatch[1], m[1]) : 0;
+    const isMixedWithPrevDigit = /\d\s*-?\s*$/.test(before);
+    const isInsideWord = /[A-Za-z0-9]$/.test(before);
+    if (!isMixedWithPrevDigit && !isInsideWord && clauseMins > 0 && clauseMins <= 120) {
+      afterLunchStrip += normalized.slice(lunchLastIdx, idx) + ' ';
+      lunchLastIdx = idx + m[0].length;
+    }
+  }
+  afterLunchStrip += normalized.slice(lunchLastIdx);
+
+  // 2. Extract explicit "NO LUNCH" / "NO MEAL" add-on durations (e.g. "** 10 HR - ½ HR NO LUNCH" -> +30m)
+  let bonusMinutes = 0;
+  let cleaned = '';
+  let noLunchLastIdx = 0;
+  for (const m of afterLunchStrip.matchAll(STANDALONE_NO_LUNCH_BONUS_RE)) {
+    const idx = m.index ?? 0;
+    const before = afterLunchStrip.slice(0, idx);
+    const clauseMins = parseDurationTokenMinutes(m[1], m[2]);
+    const isMixedWithPrevDigit = /\d\s*-?\s*$/.test(before);
+    const isInsideWord = /[A-Za-z0-9]$/.test(before);
+    if (!isMixedWithPrevDigit && !isInsideWord && clauseMins > 0 && clauseMins <= 90) {
+      bonusMinutes += clauseMins;
+      cleaned += afterLunchStrip.slice(noLunchLastIdx, idx) + ' ';
+      noLunchLastIdx = idx + m[0].length;
+    }
+  }
+  cleaned += afterLunchStrip.slice(noLunchLastIdx);
+
+  let baseMinutes: number | null = null;
+
+  // e.g. "9 ½ hours", "11 1/2 hours", "10-1/2 hrs", "10¼ hrs", "8 3/4 hours"
+  const mixedMatch = cleaned.match(
+    /(?:^|[^\d])(\d{1,2})\s*-?\s*(½|1\s*\/\s*2|¼|1\s*\/\s*4|¾|3\s*\/\s*4)\s*-?\s*(?:hours?|hrs?)\b/i
   );
   if (mixedMatch) {
     const hrs = parseInt(mixedMatch[1], 10);
-    const frac = mixedMatch[2];
-    const extraMin =
-      frac === '½' || frac === '1/2' ? 30 : frac === '¼' || frac === '1/4' ? 15 : 45;
+    const extraMin = parseFractionMinutes(mixedMatch[2]);
     const total = hrs * 60 + extraMin;
-    if (total > 0 && total <= 1440) return total;
+    if (total > 0 && total <= 1440) baseMinutes = total;
   }
 
-  // e.g. "9.5 hours", "10.25 hrs"
-  const decMatch = text.match(/(\d{1,2})\.(\d{1,2})\s*(?:hours?|hrs?)\b/i);
-  if (decMatch) {
-    const total = Math.round(parseFloat(`${decMatch[1]}.${decMatch[2]}`) * 60);
-    if (total > 0 && total <= 1440) return total;
+  // e.g. "10 hours 30 minutes", "10 hrs 15 mins", "10h 30m"
+  if (baseMinutes === null) {
+    const hrsMinsMatch = cleaned.match(
+      /(?:^|[^\d])(\d{1,2})\s*(?:hours?|hrs?|h)\s*(\d{1,2})\s*(?:minutes?|mins?|m)\b/i
+    );
+    if (hrsMinsMatch) {
+      const hrs = parseInt(hrsMinsMatch[1], 10);
+      const mins = parseInt(hrsMinsMatch[2], 10);
+      const total = hrs * 60 + mins;
+      if (total > 0 && total <= 1440 && mins < 60) baseMinutes = total;
+    }
   }
 
-  // e.g. "9:30 hours"
-  const colonMatch = text.match(/(\d{1,2}):(\d{2})\s*(?:hours?|hrs?)\b/i);
-  if (colonMatch) {
-    const total = parseInt(colonMatch[1], 10) * 60 + parseInt(colonMatch[2], 10);
-    if (total > 0 && total <= 1440) return total;
+  // e.g. "9.5 hours", "10.25 hrs", "10.0 hours"
+  if (baseMinutes === null) {
+    const decMatch = cleaned.match(/(?:^|[^\d])(\d{1,2})\.(\d{1,2})\s*-?\s*(?:hours?|hrs?)\b/i);
+    if (decMatch) {
+      const total = Math.round(parseFloat(`${decMatch[1]}.${decMatch[2]}`) * 60);
+      if (total > 0 && total <= 1440) baseMinutes = total;
+    }
   }
 
-  // e.g. "11 hours", "8 hours"
-  const intMatch = text.match(/(\d{1,2})\s*(?:hours?|hrs?)\b/i);
-  if (intMatch) {
-    const total = parseInt(intMatch[1], 10) * 60;
-    if (total > 0 && total <= 1440) return total;
+  // e.g. "9:30 hours", "10:00 hrs"
+  if (baseMinutes === null) {
+    const colonMatch = cleaned.match(/(?:^|[^\d])(\d{1,2}):(\d{2})\s*-?\s*(?:hours?|hrs?)\b/i);
+    if (colonMatch) {
+      const total = parseInt(colonMatch[1], 10) * 60 + parseInt(colonMatch[2], 10);
+      if (total > 0 && total <= 1440) baseMinutes = total;
+    }
   }
 
-  return null;
+  // e.g. "10 hours", "10 hrs", "10-hour", "(10) hours", "10HR/standard lunch"
+  if (baseMinutes === null) {
+    const intMatch = cleaned.match(/(?:^|[^\d:])\(?\s*(\d{1,2})\s*\)?\s*-?\s*(?:hours?|hrs?)\b/i);
+    if (intMatch) {
+      const total = parseInt(intMatch[1], 10) * 60;
+      if (total > 0 && total <= 1440) baseMinutes = total;
+    }
+  }
+
+  // e.g. "10h" standalone (e.g. "10h/NO lunch", "(10h)")
+  if (baseMinutes === null) {
+    const shortHMatch = cleaned.match(/(?:^|[\s(/])(\d{1,2})h(?=$|[\s)/,.;])/i);
+    if (shortHMatch) {
+      const total = parseInt(shortHMatch[1], 10) * 60;
+      if (total >= 240 && total <= 1440) baseMinutes = total;
+    }
+  }
+
+  // e.g. "ten hours", "eight hours"
+  if (baseMinutes === null) {
+    const spelledMatch = cleaned.match(
+      /\b(four|five|six|seven|eight|nine|ten|eleven|twelve)\s*-?\s*(?:hours?|hrs?)\b/i
+    );
+    if (spelledMatch) {
+      const hrs = SPELLED_SHIFT_HOURS[spelledMatch[1].toLowerCase()];
+      if (hrs) baseMinutes = hrs * 60;
+    }
+  }
+
+  return { baseMinutes, bonusMinutes };
+}
+
+export function extractHoursDurationMinutes(text: string): number | null {
+  const { baseMinutes, bonusMinutes } = extractShiftAndNoLunchBonus(text);
+  if (baseMinutes === null) return null;
+  const total = baseMinutes + bonusMinutes;
+  return total > 0 && total <= 1440 ? total : baseMinutes;
 }
 
 /**
  * Parses a fixed shift duration (in minutes) from job bulletin notes
- * (e.g., "9 ½ hours/standard lunch" -> 570, "11 1/2 hours/NO lunch" -> 690, "8 hours" -> 480).
+ * (e.g., "9 ½ hours/standard lunch" -> 570, "11 1/2 hours/NO lunch" -> 690,
+ * "** 10 HR - ½ HR NO LUNCH" -> 630, "8 hours" -> 480).
  * Respects holiday-specific clauses ("***ALL HOLIDAYS: (...)") when `isHoliday` is true.
  */
 export function parseShiftDurationMinutesFromNotes(
@@ -351,16 +551,30 @@ export function parseShiftDurationMinutesFromNotes(
     }
   }
 
-  const ordered = isHoliday
-    ? [...holidaySegments, ...regularSegments]
-    : [...regularSegments, ...holidaySegments];
+  const resolveFromGroup = (segments: string[]): number | null => {
+    let foundBase: number | null = null;
+    let foundBonus = 0;
+    let standaloneBonus = 0;
 
-  for (const seg of ordered) {
-    const mins = extractHoursDurationMinutes(seg);
-    if (mins !== null) return mins;
+    for (const seg of segments) {
+      const { baseMinutes, bonusMinutes } = extractShiftAndNoLunchBonus(seg);
+      if (baseMinutes !== null && foundBase === null) {
+        foundBase = baseMinutes;
+        foundBonus = bonusMinutes;
+      } else if (baseMinutes === null && bonusMinutes > 0 && standaloneBonus === 0) {
+        standaloneBonus = bonusMinutes;
+      }
+    }
+
+    if (foundBase === null) return null;
+    const total = foundBase + (foundBonus > 0 ? foundBonus : standaloneBonus);
+    return total > 0 && total <= 1440 ? total : foundBase;
+  };
+
+  if (isHoliday) {
+    return resolveFromGroup(holidaySegments) ?? resolveFromGroup(regularSegments);
   }
-
-  return null;
+  return resolveFromGroup(regularSegments) ?? resolveFromGroup(holidaySegments);
 }
 
 export function isFraHosType1(fraHosType?: string | null): boolean {
@@ -381,10 +595,13 @@ export function resolveJobForDate(
   job: CrewJob,
   dateStr: string,
   overrides: DateOverride[] = [],
-  simulatedHoliday?: string | null
+  simulatedHoliday?: string | null,
+  options?: { ignoreHolidays?: boolean }
 ): ResolvedDailySchedule {
   const dayCode = getDayCodeFromDate(dateStr);
-  const detectedHoliday = simulatedHoliday || getHolidayNameForDate(dateStr);
+  const detectedHoliday = options?.ignoreHolidays
+    ? null
+    : simulatedHoliday || getHolidayNameForDate(dateStr);
 
   // 1. Check user personal date override first
   const override = overrides.find((o) => o.date === dateStr && o.jobId === job.id);
@@ -417,6 +634,7 @@ export function resolveJobForDate(
         date: dateStr,
         dayCode,
         holidayName: detectedHoliday,
+        usesHolidayTimetable: true,
         status: 'HOLIDAY',
         onDuty: holRule.onDuty,
         hos: formatHosType(cleaned.hos, job.fraHosType),
@@ -424,6 +642,39 @@ export function resolveJobForDate(
         matchedLabel: holRule.holiday,
       };
     }
+
+    // Regular-service contract holidays (e.g. Juneteenth, Veterans' Day, Christmas Eve, New Year's Eve):
+    // Jobs run their regular schedule for that day of the week while Holiday Overtime rules are in effect.
+    if (REGULAR_SERVICE_HOLIDAYS.has(canon) && !job.reliefDays.includes(dayCode)) {
+      const regularMatch = job.regularSchedules.find((r) => r.days.includes(dayCode));
+      if (regularMatch) {
+        const cleaned = extractLeadingHosFromAssignment(regularMatch.assignment, regularMatch.hos);
+        return {
+          date: dateStr,
+          dayCode,
+          holidayName: detectedHoliday,
+          usesHolidayTimetable: false,
+          status: 'HOLIDAY',
+          onDuty: regularMatch.onDuty,
+          hos: formatHosType(cleaned.hos, job.fraHosType),
+          assignment: cleaned.assignment,
+          matchedLabel: detectedHoliday,
+        };
+      }
+    }
+
+    // Not scheduled to work this holiday -> Paid Holiday (8 hours, On Duty/Off Duty = Holiday)
+    return {
+      date: dateStr,
+      dayCode,
+      holidayName: detectedHoliday,
+      usesHolidayTimetable: false,
+      status: 'HOLIDAY_OFF',
+      onDuty: 'Holiday',
+      hos: '—',
+      assignment: `Relief Day · Holiday (${detectedHoliday})`,
+      matchedLabel: detectedHoliday,
+    };
   }
 
   // 3. Check Relief Days
@@ -523,7 +774,17 @@ export function isNonTrainDirectiveToken(token: string): boolean {
   const trimmed = token.trim();
   if (!trimmed) return false;
   if (isProseYardInstruction(trimmed) || isSingleReportDirective(trimmed)) return true;
-  return /^(?:REPORT|PROTECT|STANDBY|EXTRA|W\.?A\.?D\.?|WORK\s+AS\s+DIRECTED|OFF\s+DUTY|IN\s+UNIFORM)(\b|\/|$)/i.test(
+  if (extractHoursDurationMinutes(trimmed) !== null) return true;
+  if (/\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b/.test(trimmed)) return true;
+  if (/^[A-Za-z][A-Za-z0-9\s#/.]{1,24}:\s*/.test(trimmed)) return true;
+  if (
+    /\b(?:FLAG(?:MAN|GING)?|CONTRACTOR|SUBCONTRACTOR|CONT['’]?R|MILEPOST|MP\b|WORK\s*ORDER|WO#?\s*[A-Z0-9]|BRIDGE|ZONE|PROJECT|CROSSING|CATENARY|SUBSTATION|CONSTRUCTION|MAINT(?:ENANCE)?)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return /^(?:REPORT|PROTECT|STANDBY|EXTRA|W\.?A\.?D\.?|WORK\s+AS\s+DIRECTED|OFF\s+DUTY|IN\s+UNIFORM|STANDARD\s+LUNCH|NO\s+LUNCH)(\b|\/|$)/i.test(
     trimmed
   );
 }
@@ -534,10 +795,31 @@ export function splitAssignmentTasks(assignment: string): string[] {
   if (isProseYardInstruction(trimmed) || isSingleReportDirective(trimmed)) {
     return [trimmed];
   }
-  return trimmed
+  const PHONE_HYPHEN_SENTINEL = '\uE000';
+  const masked = trimmed.replace(
+    /\b(\d{3})-(\d{3})-(\d{4})\b/g,
+    `$1${PHONE_HYPHEN_SENTINEL}$2${PHONE_HYPHEN_SENTINEL}$3`
+  );
+  return masked
+    .split('-')
+    .map((p) => p.replaceAll(PHONE_HYPHEN_SENTINEL, '-').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Returns true when an assignment (Train Number column) consists solely of "DRILL"
+ * (e.g. "DRILL", "Drill", "(DRILL)", or "(2) DRILL") with no other trains or directives.
+ */
+export function isDrillOnlyAssignment(assignment?: string | null): boolean {
+  if (!assignment) return false;
+  const cleaned = extractLeadingHosFromAssignment(assignment).assignment.trim();
+  if (!cleaned) return false;
+  const parts = cleaned
     .split('-')
     .map((p) => p.trim())
     .filter(Boolean);
+  if (parts.length === 0) return false;
+  return parts.every((part) => /^\(?\s*DRILL\s*\)?[.,;:]*$/i.test(part));
 }
 
 export function parseAssignmentLegs(assignment: string): AssignmentTask[] {
@@ -736,10 +1018,10 @@ export function findJobsWorkingTrainCode(
     }
   }
 
-  // Sort: works selected day first, active crew before deadhead, then CO -> AC -> TC -> COND, then symbol
+  // Sort: works selected day first, active crew before deadhead, then CO -> AC -> TC, then symbol
   const roleRank = (role: string) => {
-    const r = role.toUpperCase();
-    if (r === 'CO' || r === 'COND') return 1;
+    const r = normalizeCrewRole(role);
+    if (r === 'CO') return 1;
     if (r === 'AC') return 2;
     if (r === 'TC') return 3;
     return 4;

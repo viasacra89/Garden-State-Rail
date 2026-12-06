@@ -1,5 +1,5 @@
 import { CrewJob, DayCode } from '../types/schedule';
-import { canonicalizeHolidayName } from './crewboardParser';
+import { canonicalizeHolidayName, normalizeCrewRole } from './crewboardParser';
 import {
   isNonTrainDirectiveToken,
   isProseYardInstruction,
@@ -235,9 +235,11 @@ export function findJobsWorkingTrain(
     if (a.isDeadhead !== b.isDeadhead) return a.isDeadhead ? 1 : -1;
     // Regular schedule before holiday-only
     if (a.isHolidayMatch !== b.isHolidayMatch) return a.isHolidayMatch ? 1 : -1;
-    // Symbol order, then CO -> COND -> AC -> TC
+    // Symbol order, then CO -> AC -> TC
     const symCmp = a.job.symbol.localeCompare(b.job.symbol, undefined, { numeric: true });
     if (symCmp !== 0) return symCmp;
-    return (ROLE_ORDER[a.job.role] ?? 9) - (ROLE_ORDER[b.job.role] ?? 9);
+    const roleA = normalizeCrewRole(a.job.role);
+    const roleB = normalizeCrewRole(b.job.role);
+    return (ROLE_ORDER[roleA] ?? 9) - (ROLE_ORDER[roleB] ?? 9);
   });
 }

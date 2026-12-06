@@ -1,6 +1,12 @@
 import { DivisionId } from '../types/schedule';
 
-export type RawFileCategory = 'crewboard' | 'timetable' | 'bulletin' | 'roster';
+export type RawFileCategory =
+  | 'crewboard'
+  | 'scheduled_crewboard'
+  | 'timetable'
+  | 'scheduled_timetable'
+  | 'bulletin'
+  | 'roster';
 
 export interface StoredRawFileRecord {
   id: string;
@@ -27,7 +33,12 @@ export function makeRawFileKey(
   entryId: string,
   division?: DivisionId
 ): string {
-  if (category === 'crewboard' || category === 'timetable') {
+  if (
+    category === 'crewboard' ||
+    category === 'scheduled_crewboard' ||
+    category === 'timetable' ||
+    category === 'scheduled_timetable'
+  ) {
     return `${category}:${division || 'hoboken'}:${entryId}`;
   }
   return `${category}:${entryId}`;
@@ -120,25 +131,83 @@ async function readFileBytes(file: File): Promise<ArrayBuffer> {
   });
 }
 
-export function storedRecordToFile(record: StoredRawFileRecord): File {
-  const bytes = record.data instanceof ArrayBuffer ? record.data : new ArrayBuffer(0);
-  const type = record.mimeType || 'application/octet-stream';
+function normalizeToArrayBuffer(raw: unknown): ArrayBuffer {
+  if (raw instanceof ArrayBuffer) {
+    return raw.slice(0);
+  }
+  if (Object.prototype.toString.call(raw) === '[object ArrayBuffer]') {
+    const view = new Uint8Array(raw as ArrayBuffer);
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(view);
+    return copy.buffer;
+  }
+  if (ArrayBuffer.isView(raw)) {
+    const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    const copy = new Uint8Array(view.byteLength);
+    copy.set(view);
+    return copy.buffer;
+  }
+  return new ArrayBuffer(0);
+}
+
+function createInMemoryFile(
+  bytes: ArrayBuffer,
+  fileName: string,
+  mimeType: string,
+  lastModified: number
+): File {
+  const type = mimeType || 'application/octet-stream';
   if (typeof File === 'function') {
-    return new File([bytes], record.fileName, {
+    return new File([bytes], fileName, {
       type,
-      lastModified: record.lastModified || Date.now(),
+      lastModified: lastModified || Date.now(),
     });
   }
   // Minimal fallback for non-DOM test runtimes
   const fallbackBlob = new Blob([bytes], { type }) as Blob & {
     name: string;
     lastModified: number;
+    arrayBuffer: () => Promise<ArrayBuffer>;
   };
-  Object.defineProperty(fallbackBlob, 'name', { value: record.fileName });
+  Object.defineProperty(fallbackBlob, 'name', { value: fileName });
   Object.defineProperty(fallbackBlob, 'lastModified', {
-    value: record.lastModified || Date.now(),
+    value: lastModified || Date.now(),
+  });
+  Object.defineProperty(fallbackBlob, 'arrayBuffer', {
+    value: () => Promise.resolve(bytes.slice(0)),
   });
   return fallbackBlob as unknown as File;
+}
+
+/**
+ * Reads an uploaded File into an immutable in-memory buffer immediately so
+ * subsequent parsing and IndexedDB raw-file backup never depend on the
+ * user's original local disk file staying present or accessible.
+ */
+export async function snapshotUploadFile(
+  file: File
+): Promise<{ file: File; bytes: ArrayBuffer }> {
+  const bytes = await readFileBytes(file);
+  const copy = normalizeToArrayBuffer(bytes);
+  return {
+    file: createInMemoryFile(
+      copy,
+      file.name,
+      file.type || '',
+      file.lastModified || Date.now()
+    ),
+    bytes: copy,
+  };
+}
+
+export function storedRecordToFile(record: StoredRawFileRecord): File {
+  const bytes = normalizeToArrayBuffer(record.data);
+  return createInMemoryFile(
+    bytes,
+    record.fileName,
+    record.mimeType || 'application/octet-stream',
+    record.lastModified || Date.now()
+  );
 }
 
 export async function saveRawSourceFile(params: {
@@ -146,10 +215,13 @@ export async function saveRawSourceFile(params: {
   division?: DivisionId;
   entryId: string;
   file: File;
+  bytes?: ArrayBuffer;
 }): Promise<boolean> {
   let bytes: ArrayBuffer;
   try {
-    bytes = await readFileBytes(params.file);
+    bytes = params.bytes
+      ? normalizeToArrayBuffer(params.bytes)
+      : await readFileBytes(params.file);
   } catch {
     return false;
   }
@@ -332,6 +404,38 @@ export async function clearAllRawSourceFiles(): Promise<boolean> {
           }
         }),
         false
+      );
+    } finally {
+      closeDbSafely(db);
+    }
+  });
+}
+
+export async function getRawSourceFile(key: string): Promise<StoredRawFileRecord | null> {
+  return enqueueOp(async () => {
+    const db = await openRawDb();
+    if (!db) return null;
+    try {
+      return await withTimeout(
+        new Promise<StoredRawFileRecord | null>((resolve) => {
+          try {
+            if (!db.objectStoreNames.contains(RAW_STORE_NAME)) {
+              resolve(null);
+              return;
+            }
+            const tx = db.transaction(RAW_STORE_NAME, 'readonly');
+            const store = tx.objectStore(RAW_STORE_NAME);
+            const req = store.get(key);
+            req.onsuccess = () => {
+              resolve((req.result as StoredRawFileRecord | undefined) || null);
+            };
+            req.onerror = () => resolve(null);
+            tx.onabort = () => resolve(null);
+          } catch {
+            resolve(null);
+          }
+        }),
+        null
       );
     } finally {
       closeDbSafely(db);

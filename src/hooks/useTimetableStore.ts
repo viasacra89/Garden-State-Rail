@@ -3,6 +3,9 @@ import {
   DayCode,
   DIVISIONS,
   DivisionId,
+  ImportDatedFileOutcome,
+  InactiveTimetableEntry,
+  ScheduledTimetableEntry,
   TimetableDataset,
   TimetableFileEntry,
   TimetableMeta,
@@ -12,11 +15,15 @@ import {
   YardFuelMove,
 } from '../types/schedule';
 import {
+  hasValidDutyTime,
+  isDrillOnlyAssignment,
   isNonTrainDirectiveToken,
   isProseYardInstruction,
+  isSingleReportDirective,
   parseShiftDurationMinutesFromNotes,
   splitAssignmentTasks,
 } from '../utils/scheduleResolver';
+import { normalizeCrewRole } from '../utils/crewboardParser';
 import {
   effectiveDateToIso,
   getBaseFileName,
@@ -28,14 +35,18 @@ import { idbDelete, idbSet } from '../utils/idbStorage';
 import {
   deleteRawSourceFile,
   deleteRawSourceFilesByPrefix,
+  getRawSourceFile,
   makeRawFileKey,
   pruneRawSourceFilesByCategories,
+  saveRawSourceFile,
+  storedRecordToFile,
 } from '../utils/rawFileStorage';
 import {
   awaitPreloadedTimetable,
   clearPreloadedTimetable,
   getPreloadedTimetable,
 } from '../utils/startupPreload';
+import { extractUploadedTimetableFile } from '../utils/uploadedFileExtractor';
 import { normalizeEquipmentMoveEndpoints } from '../utils/timetableParser';
 import {
   extractTrainStationAffixes,
@@ -45,18 +56,30 @@ import {
   trimTrainToPassengerStations,
 } from '../utils/stationStopSlice';
 import {
+  classifyDatedFileUpload,
   compareDatedFilesAscending,
   compareDatedFilesDescending,
   pickActiveFileForDate,
 } from './useCrewBoardStore';
 
-export const MAX_TIMETABLE_FILES_PER_DIVISION = 2;
+export const MAX_TIMETABLE_FILES_PER_DIVISION = 1;
+export const MAX_INACTIVE_TIMETABLES_PER_DIVISION = 20;
+
+export interface ImportTimetableResult {
+  outcome: ImportDatedFileOutcome;
+  id: string;
+  effectiveDate: string;
+  effectiveIsoDate: string | null;
+  supersedingEffectiveDate?: string | null;
+}
 
 const LEGACY_STORAGE_KEY = 'njt_timetable_pooled_v2';
 const IDB_STORAGE_KEY = 'njt_timetable_pooled_v3';
 const EMPTY_FLAG_KEY = 'njt_timetable_empty_v3';
 const TIMETABLE_PERSISTED_FLAG_KEY = 'njt_timetable_persisted_v3';
 const TIMETABLE_CLEAN_RESET_KEY = 'njt_timetable_clean_reset_v1';
+const SCHEDULED_TIMETABLES_KEY = 'njt_timetable_scheduled_v1';
+const INACTIVE_TIMETABLES_KEY = 'njt_timetable_inactive_v1';
 const TIMETABLE_SCHEMA_VERSION = 1;
 
 const DEFAULT_TIMETABLE_META: TimetableMeta = {
@@ -181,33 +204,122 @@ function normalizeTimetableFileEntry(
   };
 }
 
-function upsertDivisionTimetableFile(
-  existing: TimetableFileEntry[],
-  incoming: TimetableFileEntry,
-  replaceFileId?: string
-): TimetableFileEntry[] {
-  let next: TimetableFileEntry[];
-
-  if (replaceFileId && existing.some((f) => f.id === replaceFileId)) {
-    next = existing.map((f) => (f.id === replaceFileId ? incoming : f));
-  } else {
-    const sameDateIdx = incoming.effectiveIsoDate
-      ? existing.findIndex((f) => f.effectiveIsoDate === incoming.effectiveIsoDate)
-      : existing.findIndex(
-          (f) => f.sourceFile.toLowerCase() === incoming.sourceFile.toLowerCase()
-        );
-
-    if (sameDateIdx >= 0) {
-      next = existing.map((f, idx) => (idx === sameDateIdx ? incoming : f));
-    } else if (existing.length < MAX_TIMETABLE_FILES_PER_DIVISION) {
-      next = [...existing, incoming];
-    } else {
-      const oldest = [...existing].sort(compareDatedFilesAscending)[0];
-      next = existing.map((f) => (f.id === oldest.id ? incoming : f));
-    }
+function safeReadTimetableStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
+}
 
-  return next.sort(compareDatedFilesDescending).slice(0, MAX_TIMETABLE_FILES_PER_DIVISION);
+function toInactiveTimetableEntry(
+  file: Pick<
+    TimetableFileEntry,
+    'id' | 'division' | 'sourceFile' | 'effectiveDate' | 'effectiveIsoDate' | 'totalPages' | 'uploadedAt'
+  >,
+  supersedingEffectiveDate?: string | null
+): InactiveTimetableEntry {
+  return {
+    id: file.id,
+    division: file.division,
+    sourceFile: getBaseFileName(file.sourceFile) || file.sourceFile,
+    effectiveDate: file.effectiveDate || '',
+    effectiveIsoDate: file.effectiveIsoDate ?? null,
+    totalPages: file.totalPages || 0,
+    supersedingEffectiveDate: supersedingEffectiveDate ?? null,
+    uploadedAt: file.uploadedAt || new Date().toISOString(),
+  };
+}
+
+function upsertInactiveTimetableList(
+  existing: InactiveTimetableEntry[],
+  incoming: InactiveTimetableEntry
+): InactiveTimetableEntry[] {
+  const filtered = existing.filter((f) => {
+    if (f.id === incoming.id) return false;
+    if (incoming.effectiveIsoDate && f.effectiveIsoDate === incoming.effectiveIsoDate) {
+      return false;
+    }
+    return f.sourceFile.toLowerCase() !== incoming.sourceFile.toLowerCase();
+  });
+  return [incoming, ...filtered]
+    .sort(compareDatedFilesDescending)
+    .slice(0, MAX_INACTIVE_TIMETABLES_PER_DIVISION);
+}
+
+function upsertScheduledTimetableList(
+  existing: ScheduledTimetableEntry[],
+  incoming: ScheduledTimetableEntry,
+  replaceFileId?: string
+): ScheduledTimetableEntry[] {
+  const filtered = existing.filter((f) => {
+    if (replaceFileId && f.id === replaceFileId) return false;
+    if (f.id === incoming.id) return false;
+    if (f.effectiveIsoDate === incoming.effectiveIsoDate) return false;
+    return f.sourceFile.toLowerCase() !== incoming.sourceFile.toLowerCase();
+  });
+  return [...filtered, incoming].sort(compareDatedFilesAscending);
+}
+
+const EMPTY_SCHEDULED_TIMETABLES: Record<DivisionId, ScheduledTimetableEntry[]> = {
+  hoboken: [],
+  newark: [],
+};
+
+const EMPTY_INACTIVE_TIMETABLES: Record<DivisionId, InactiveTimetableEntry[]> = {
+  hoboken: [],
+  newark: [],
+};
+
+function sanitizeScheduledTimetables(
+  raw: unknown
+): Record<DivisionId, ScheduledTimetableEntry[]> {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_SCHEDULED_TIMETABLES };
+  const record = raw as Partial<Record<DivisionId, ScheduledTimetableEntry[]>>;
+  const cleanDiv = (div: DivisionId): ScheduledTimetableEntry[] => {
+    const arr = Array.isArray(record[div]) ? record[div] : [];
+    return arr
+      .filter((f) => f && typeof f.id === 'string' && typeof f.effectiveIsoDate === 'string')
+      .map((f) => ({
+        id: f.id,
+        division: div,
+        sourceFile: getBaseFileName(f.sourceFile) || f.sourceFile,
+        effectiveDate: f.effectiveDate || isoDateToUs(f.effectiveIsoDate),
+        effectiveIsoDate: f.effectiveIsoDate,
+        totalPages: f.totalPages || 0,
+        trainCount: typeof f.trainCount === 'number' ? f.trainCount : 0,
+        yardMoveCount: typeof f.yardMoveCount === 'number' ? f.yardMoveCount : 0,
+        uploadedAt: f.uploadedAt || '',
+      }))
+      .sort(compareDatedFilesAscending);
+  };
+  return {
+    hoboken: cleanDiv('hoboken'),
+    newark: cleanDiv('newark'),
+  };
+}
+
+function sanitizeInactiveTimetables(
+  raw: unknown
+): Record<DivisionId, InactiveTimetableEntry[]> {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_INACTIVE_TIMETABLES };
+  const record = raw as Partial<Record<DivisionId, InactiveTimetableEntry[]>>;
+  const cleanDiv = (div: DivisionId): InactiveTimetableEntry[] => {
+    const arr = Array.isArray(record[div]) ? record[div] : [];
+    return arr
+      .filter((f) => f && typeof f.sourceFile === 'string')
+      .map((f) =>
+        toInactiveTimetableEntry({ ...f, division: div }, f.supersedingEffectiveDate)
+      )
+      .sort(compareDatedFilesDescending)
+      .slice(0, MAX_INACTIVE_TIMETABLES_PER_DIVISION);
+  };
+  return {
+    hoboken: cleanDiv('hoboken'),
+    newark: cleanDiv('newark'),
+  };
 }
 
 const EMPTY_TIMETABLE_DB: PersistedTimetableDatabase = {
@@ -237,18 +349,8 @@ function normalizeTimetableDb(
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: raw.meta || DEFAULT_TIMETABLE_META,
         files: {
-          hoboken:
-            raw.files.hoboken.length > 1
-              ? [...raw.files.hoboken]
-                  .sort(compareDatedFilesDescending)
-                  .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION)
-              : raw.files.hoboken,
-          newark:
-            raw.files.newark.length > 1
-              ? [...raw.files.newark]
-                  .sort(compareDatedFilesDescending)
-                  .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION)
-              : raw.files.newark,
+          hoboken: [...raw.files.hoboken].sort(compareDatedFilesDescending),
+          newark: [...raw.files.newark].sort(compareDatedFilesDescending),
         },
       };
     }
@@ -259,12 +361,10 @@ function normalizeTimetableDb(
       files: {
         hoboken: raw.files.hoboken
           .map((f) => normalizeTimetableFileEntry(f, 'hoboken'))
-          .sort(compareDatedFilesDescending)
-          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
+          .sort(compareDatedFilesDescending),
         newark: raw.files.newark
           .map((f) => normalizeTimetableFileEntry(f, 'newark'))
-          .sort(compareDatedFilesDescending)
-          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
+          .sort(compareDatedFilesDescending),
       },
     };
   }
@@ -348,6 +448,8 @@ function loadInitialTimetableState(): {
   try {
     if (localStorage.getItem(TIMETABLE_CLEAN_RESET_KEY) !== '1') {
       localStorage.setItem(TIMETABLE_CLEAN_RESET_KEY, '1');
+      localStorage.removeItem(SCHEDULED_TIMETABLES_KEY);
+      localStorage.removeItem(INACTIVE_TIMETABLES_KEY);
       persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
       return { db: EMPTY_TIMETABLE_DB, needsAsyncLoad: false, wasAlreadyStamped: true };
     }
@@ -453,6 +555,7 @@ export interface ResolvedTrainLookup {
   normalizedCode: string;
   isDeadhead: boolean;
   modifierNote: string | null;
+  fixedDurationMinutes?: number | null;
   startStationCode?: string | null;
   startStationName?: string | null;
   endStationCode?: string | null;
@@ -460,6 +563,14 @@ export interface ResolvedTrainLookup {
   train: TrainSchedule | null;
   alternateVariants: TrainSchedule[];
   yardMove: YardFuelMove | null;
+}
+
+function getFixedDeadheadDurationMinutes(rawCode: string): number | null {
+  const upper = rawCode.trim().toUpperCase();
+  if (upper === 'DHNY' || upper === 'DHSS') {
+    return 60;
+  }
+  return null;
 }
 
 export type OffDutyLookupFn = (
@@ -478,22 +589,38 @@ export type OffDutyLookupFn = (
 
 function formatDutyTime(raw: string | undefined | null, addMinutes = 0): string {
   if (!raw) return '—';
-  const m = raw.trim().match(/^(\d{1,2})\s*:\s*(\d{2})\s*(A\.?M\.?|P\.?M\.?)$/i);
-  if (!m) return raw.trim() || '—';
-  let h = parseInt(m[1], 10);
-  const min = parseInt(m[2], 10);
-  const ap = m[3].replace(/\./g, '').toUpperCase();
-  if (ap === 'AM') {
-    if (h === 12) h = 0;
-  } else {
-    if (h !== 12) h += 12;
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(\d{1,2})(?:\s*:\s*(\d{2}))?\s*(A\.?M\.?|P\.?M\.?)$/i);
+  if (m) {
+    let h = parseInt(m[1], 10);
+    const min = m[2] ? parseInt(m[2], 10) : 0;
+    const ap = m[3].replace(/\./g, '').toUpperCase();
+    if (ap === 'AM') {
+      if (h === 12) h = 0;
+    } else if (h !== 12) {
+      h += 12;
+    }
+    const totalMinutes = (((h * 60 + min + addMinutes) % 1440) + 1440) % 1440;
+    const outH24 = Math.floor(totalMinutes / 60);
+    const outMin = totalMinutes % 60;
+    const outAp = outH24 >= 12 ? 'PM' : 'AM';
+    const outH12 = outH24 % 12 === 0 ? 12 : outH24 % 12;
+    return `${String(outH12).padStart(2, '0')}:${String(outMin).padStart(2, '0')} ${outAp}`;
   }
-  const totalMinutes = (((h * 60 + min + addMinutes) % 1440) + 1440) % 1440;
-  const outH24 = Math.floor(totalMinutes / 60);
-  const outMin = totalMinutes % 60;
-  const outAp = outH24 >= 12 ? 'PM' : 'AM';
-  const outH12 = outH24 % 12 === 0 ? 12 : outH24 % 12;
-  return `${String(outH12).padStart(2, '0')}:${String(outMin).padStart(2, '0')} ${outAp}`;
+  const m24 = trimmed.match(/^(\d{1,2})\s*:\s*(\d{2})$/);
+  if (m24) {
+    const h = parseInt(m24[1], 10);
+    const min = parseInt(m24[2], 10);
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+      const totalMinutes = (((h * 60 + min + addMinutes) % 1440) + 1440) % 1440;
+      const outH24 = Math.floor(totalMinutes / 60);
+      const outMin = totalMinutes % 60;
+      const outAp = outH24 >= 12 ? 'PM' : 'AM';
+      const outH12 = outH24 % 12 === 0 ? 12 : outH24 % 12;
+      return `${String(outH12).padStart(2, '0')}:${String(outMin).padStart(2, '0')} ${outAp}`;
+    }
+  }
+  return trimmed || '—';
 }
 
 function describeAffix(
@@ -672,6 +799,8 @@ export function useTimetableStore() {
     initialRef.current = loadInitialTimetableState();
   }
   const [db, setDb] = useState<PersistedTimetableDatabase>(() => initialRef.current!.db);
+  const dbRef = useRef<PersistedTimetableDatabase>(db);
+  dbRef.current = db;
   const [isLoading, setIsLoading] = useState<boolean>(() => initialRef.current!.needsAsyncLoad);
   const hasHydratedIdbRef = useRef(!initialRef.current.needsAsyncLoad);
   const skipInitialPersistRef = useRef(initialRef.current.wasAlreadyStamped);
@@ -679,6 +808,23 @@ export function useTimetableStore() {
   const lastPersistedDbRef = useRef<PersistedTimetableDatabase | null>(
     initialRef.current.wasAlreadyStamped ? initialRef.current.db : null
   );
+
+  // Metadata-only lists for Scheduled (future-dated) and Inactive (older) Employee Schedules
+  const [scheduledTimetables, setScheduledTimetables] = useState<
+    Record<DivisionId, ScheduledTimetableEntry[]>
+  >(() =>
+    sanitizeScheduledTimetables(safeReadTimetableStorage(SCHEDULED_TIMETABLES_KEY, null))
+  );
+  const scheduledTimetablesRef = useRef<Record<DivisionId, ScheduledTimetableEntry[]>>(
+    scheduledTimetables
+  );
+  scheduledTimetablesRef.current = scheduledTimetables;
+
+  const [inactiveTimetables, setInactiveTimetables] = useState<
+    Record<DivisionId, InactiveTimetableEntry[]>
+  >(() => sanitizeInactiveTimetables(safeReadTimetableStorage(INACTIVE_TIMETABLES_KEY, null)));
+  const migratingFutureIdsRef = useRef<Set<string>>(new Set());
+  const promotingScheduledIdsRef = useRef<Set<string>>(new Set());
 
   // Hydrate full multi-file timetable database from IndexedDB (or lazy default chunk on first visit)
   useEffect(() => {
@@ -786,7 +932,7 @@ export function useTimetableStore() {
     persistTimetableSnapshot(db);
   }, [db]);
 
-  // Keep raw source binary storage synchronized with active Employee Schedule files
+  // Keep raw source binary storage synchronized with Active & Scheduled Employee Schedules
   useEffect(() => {
     if (!hasHydratedIdbRef.current || isLoading) return;
     const activeKeys = new Set<string>();
@@ -796,8 +942,162 @@ export function useTimetableStore() {
     db.files.newark.forEach((f) =>
       activeKeys.add(makeRawFileKey('timetable', f.id, 'newark'))
     );
-    void pruneRawSourceFilesByCategories(['timetable'], activeKeys);
-  }, [isLoading, db.files]);
+    scheduledTimetables.hoboken.forEach((f) =>
+      activeKeys.add(makeRawFileKey('scheduled_timetable', f.id, 'hoboken'))
+    );
+    scheduledTimetables.newark.forEach((f) =>
+      activeKeys.add(makeRawFileKey('scheduled_timetable', f.id, 'newark'))
+    );
+    void pruneRawSourceFilesByCategories(['timetable', 'scheduled_timetable'], activeKeys);
+  }, [isLoading, db.files, scheduledTimetables]);
+
+  useEffect(() => {
+    try {
+      if (
+        scheduledTimetables.hoboken.length > 0 ||
+        scheduledTimetables.newark.length > 0
+      ) {
+        localStorage.setItem(SCHEDULED_TIMETABLES_KEY, JSON.stringify(scheduledTimetables));
+      } else {
+        localStorage.removeItem(SCHEDULED_TIMETABLES_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [scheduledTimetables]);
+
+  useEffect(() => {
+    try {
+      if (
+        inactiveTimetables.hoboken.length > 0 ||
+        inactiveTimetables.newark.length > 0
+      ) {
+        localStorage.setItem(INACTIVE_TIMETABLES_KEY, JSON.stringify(inactiveTimetables));
+      } else {
+        localStorage.removeItem(INACTIVE_TIMETABLES_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [inactiveTimetables]);
+
+  // Migrate any legacy non-active Employee Schedules (older or future-dated) out of db.files
+  useEffect(() => {
+    if (!hasHydratedIdbRef.current || isLoading) return;
+
+    const divisions: DivisionId[] = ['hoboken', 'newark'];
+    const olderDemotions: Record<DivisionId, InactiveTimetableEntry[]> = {
+      hoboken: [],
+      newark: [],
+    };
+    const futureFilesToMove: Array<{ division: DivisionId; file: TimetableFileEntry }> = [];
+    let hasImmediateOlder = false;
+
+    for (const div of divisions) {
+      const divFiles = db.files[div];
+      if (divFiles.length === 0) continue;
+      const activeFile = pickActiveFileForDate(divFiles, todayIso);
+      const activeEffectiveDisplay = activeFile?.effectiveDate || null;
+
+      for (const f of divFiles) {
+        if (activeFile && f.id === activeFile.id) continue;
+        if (f.effectiveIsoDate && f.effectiveIsoDate > todayIso) {
+          futureFilesToMove.push({ division: div, file: f });
+        } else {
+          hasImmediateOlder = true;
+          olderDemotions[div].push(toInactiveTimetableEntry(f, activeEffectiveDisplay));
+        }
+      }
+    }
+
+    if (hasImmediateOlder) {
+      mutationSeqRef.current += 1;
+      setDb((prev) => {
+        const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
+          hoboken: prev.files.hoboken.filter((f) => {
+            const activeHob = pickActiveFileForDate(prev.files.hoboken, todayIso);
+            return (
+              (activeHob && f.id === activeHob.id) ||
+              Boolean(f.effectiveIsoDate && f.effectiveIsoDate > todayIso)
+            );
+          }),
+          newark: prev.files.newark.filter((f) => {
+            const activeNwk = pickActiveFileForDate(prev.files.newark, todayIso);
+            return (
+              (activeNwk && f.id === activeNwk.id) ||
+              Boolean(f.effectiveIsoDate && f.effectiveIsoDate > todayIso)
+            );
+          }),
+        };
+        const next = { ...prev, schemaVersion: TIMETABLE_SCHEMA_VERSION, files: nextFiles };
+        dbRef.current = next;
+        return next;
+      });
+      setInactiveTimetables((prev) => ({
+        hoboken: olderDemotions.hoboken.reduce(
+          (acc, item) => upsertInactiveTimetableList(acc, item),
+          prev.hoboken
+        ),
+        newark: olderDemotions.newark.reduce(
+          (acc, item) => upsertInactiveTimetableList(acc, item),
+          prev.newark
+        ),
+      }));
+    }
+
+    for (const { division, file } of futureFilesToMove) {
+      if (migratingFutureIdsRef.current.has(file.id)) continue;
+      migratingFutureIdsRef.current.add(file.id);
+      void (async () => {
+        try {
+          const rawRec = await getRawSourceFile(makeRawFileKey('timetable', file.id, division));
+          if (rawRec) {
+            await saveRawSourceFile({
+              category: 'scheduled_timetable',
+              division,
+              entryId: file.id,
+              file: storedRecordToFile(rawRec),
+              bytes: rawRec.data,
+            });
+          }
+          const scheduledEntry: ScheduledTimetableEntry = {
+            id: file.id,
+            division,
+            sourceFile: getBaseFileName(file.sourceFile) || file.sourceFile,
+            effectiveDate: file.effectiveDate || isoDateToUs(file.effectiveIsoDate!),
+            effectiveIsoDate: file.effectiveIsoDate!,
+            totalPages: file.totalPages || 0,
+            trainCount: file.trains.length,
+            yardMoveCount: file.yardMoves.length,
+            uploadedAt: file.uploadedAt || new Date().toISOString(),
+          };
+          setScheduledTimetables((prev) => {
+            const next = {
+              ...prev,
+              [division]: upsertScheduledTimetableList(prev[division], scheduledEntry),
+            };
+            scheduledTimetablesRef.current = next;
+            return next;
+          });
+          mutationSeqRef.current += 1;
+          setDb((prev) => {
+            const next = {
+              ...prev,
+              schemaVersion: TIMETABLE_SCHEMA_VERSION,
+              files: {
+                ...prev.files,
+                [division]: prev.files[division].filter((f) => f.id !== file.id),
+              },
+            };
+            dbRef.current = next;
+            return next;
+          });
+        } finally {
+          migratingFutureIdsRef.current.delete(file.id);
+        }
+      })();
+    }
+  }, [isLoading, db.files, todayIso]);
 
   const activeToday = useMemo(
     () => computeEffectivePooledTimetableForDate(db.files, todayIso),
@@ -915,7 +1215,7 @@ export function useTimetableStore() {
       const { trainsByNumber, movesByCode } = getIndexesForDate(options?.targetDate);
       const upper = rawCode.trim().toUpperCase().replace(/\s+/g, '');
       const isDeadhead = /^(DH|DT)/.test(upper);
-      const isTicketCollector = options?.role?.trim().toUpperCase() === 'TC';
+      const isTicketCollector = normalizeCrewRole(options?.role) === 'TC';
       const skipExtras = Boolean(options?.skipExtras);
 
       if (isNonTrainDirectiveToken(rawCode)) {
@@ -924,6 +1224,27 @@ export function useTimetableStore() {
           normalizedCode: upper,
           isDeadhead: false,
           modifierNote: null,
+          fixedDurationMinutes: null,
+          train: null,
+          alternateVariants: [],
+          yardMove: null,
+        };
+      }
+
+      const fixedDurationMinutes = getFixedDeadheadDurationMinutes(upper);
+      if (fixedDurationMinutes !== null) {
+        const destCode = upper.replace(/^(DH|DT)/, '');
+        const destName = getStationLabelForCode(destCode) || STATION_AFFIX_NAMES[destCode];
+        return {
+          rawCode,
+          normalizedCode: upper,
+          isDeadhead: true,
+          modifierNote: skipExtras
+            ? null
+            : destName
+              ? `Deadhead to ${destName} · 1h 00m`
+              : 'Deadhead · 1h 00m',
+          fixedDurationMinutes,
           train: null,
           alternateVariants: [],
           yardMove: null,
@@ -1117,8 +1438,13 @@ export function useTimetableStore() {
         }
       }
 
-      // 4e. General numeric fallback (skip X-prefixed equipment moves like X60/XG21 so they don't match passenger trains)
-      if (!/^X[A-Z]?\d/.test(body)) {
+      // 4e. General numeric fallback (skip X-prefixed equipment moves and yard/duration/flagging prose so numbers aren't misread as passenger trains)
+      if (
+        !/^X[A-Z]?\d/.test(body) &&
+        !/(?:HOURS?|HRS?|MINS?|LUNCH|YARD|SHOP|DRILL|TRACK|TRK|MMC|BLDG|BUILDING|HOLIDAY|FLAG(?:MAN|GING)?|CONTRACTOR|MILEPOST|WORK\s*ORDER|BRIDGE|ZONE|PROJECT|CROSSING|CONSTRUCTION|MAINT)/i.test(
+          body
+        )
+      ) {
         const numMatch = body.match(/(\d{2,4})/);
         if (numMatch) {
           const cand = numMatch[1].replace(/^0+/, '');
@@ -1177,32 +1503,51 @@ export function useTimetableStore() {
 
   const getOffDutyTime: OffDutyLookupFn = useCallback(
     (assignment, options) => {
-      if (!assignment) return '—';
-      if (/^(Relief Day|Not Scheduled|Personal Relief)/i.test(assignment.trim())) return '—';
+      const trimmedAssignment = (assignment || '').trim();
+      if (/^(Relief Day|Not Scheduled|Personal Relief)/i.test(trimmedAssignment)) return '—';
 
-      const explicitMatches = Array.from(
-        assignment.matchAll(
-          /OFF\s+DUTY\s*(?:@|AT|:|-)?\s*(\d{1,2}\s*:\s*\d{2}\s*(?:A\.?M\.?|P\.?M\.?))/gi
-        )
-      );
-      if (explicitMatches.length > 0) {
-        const lastExplicit = explicitMatches[explicitMatches.length - 1];
-        return formatDutyTime(lastExplicit[1], 0);
+      const explicitSources = [trimmedAssignment, ...(options?.notes || [])].filter(Boolean);
+      for (const src of explicitSources) {
+        const explicitMatches = Array.from(
+          src.matchAll(
+            /(?:OFF\s+DUTY|O\/D|O\.D\.)\s*(?:@|AT|:|-)?\s*(\d{1,2}(?:\s*:\s*\d{2})?\s*(?:A\.?M\.?|P\.?M\.?)|\d{1,2}\s*:\s*\d{2})/gi
+          )
+        );
+        if (explicitMatches.length > 0) {
+          const lastExplicit = explicitMatches[explicitMatches.length - 1];
+          return formatDutyTime(lastExplicit[1], 0);
+        }
       }
 
       const fallbackFromNotes = (): string => {
-        const noteMins = parseShiftDurationMinutesFromNotes(options?.notes, options?.isHoliday);
-        if (noteMins !== null && options?.onDuty) {
-          return formatDutyTime(options.onDuty, noteMins);
+        const sources = [...(options?.notes || []), trimmedAssignment].filter(Boolean);
+        const noteMins = parseShiftDurationMinutesFromNotes(sources, options?.isHoliday);
+        if (noteMins !== null && hasValidDutyTime(options?.onDuty)) {
+          return formatDutyTime(options?.onDuty, noteMins);
+        }
+        if (isDrillOnlyAssignment(trimmedAssignment)) {
+          return 'Drill';
         }
         return '—';
       };
 
-      if (isProseYardInstruction(assignment)) {
+      if (!trimmedAssignment) {
         return fallbackFromNotes();
       }
 
-      const normalizedRole = options?.role?.trim().toUpperCase() || '';
+      const isYardDirective =
+        isProseYardInstruction(trimmedAssignment) ||
+        isSingleReportDirective(trimmedAssignment) ||
+        /\b(REPORT\s+TO|YARDMASTER|YDMSTR|DIRECTED\s+BY|MUST\s+BE\s+QUALIFIED|WORK\s+AS\s+DIRECTED|W\.?A\.?D\.?|MMC\s+DRILL|DRILL\s+MMC|YARD\s+DRILL|SHOP\s+DRILL|S\/U\s+&)\b/i.test(
+          trimmedAssignment
+        );
+      if (isYardDirective) {
+        const fromNotes = fallbackFromNotes();
+        if (fromNotes !== '—') return fromNotes;
+        if (isProseYardInstruction(trimmedAssignment)) return '—';
+      }
+
+      const normalizedRole = normalizeCrewRole(options?.role) || '';
       const extraMinutes =
         normalizedRole === 'CO' || normalizedRole === 'AC'
           ? 30
@@ -1234,7 +1579,7 @@ export function useTimetableStore() {
             ? 'SUN'
             : 'WK';
       const { cacheKey: fileCacheKey } = getIndexesForDate(options?.targetDate);
-      const offDutyCacheKey = `${fileCacheKey}|${service}|${dayBucket}|${options?.isHoliday ? 1 : 0}|${normalizedRole}|${assignment}`;
+      const offDutyCacheKey = `${fileCacheKey}|${service}|${dayBucket}|${options?.isHoliday ? 1 : 0}|${normalizedRole}|${options?.onDuty || ''}|${assignment}`;
 
       if (offDutyResolutionCache.has(offDutyCacheKey)) {
         const cached = offDutyResolutionCache.get(offDutyCacheKey);
@@ -1247,10 +1592,24 @@ export function useTimetableStore() {
         return fallbackFromNotes();
       }
 
+      let trailingFixedMinutes = 0;
+
       for (let i = tokens.length - 1; i >= 0; i--) {
         const tok = tokens[i].trim();
         if (!tok) continue;
-        if (/^(REPORT|PROTECT|STANDBY|EXTRA)(\b|\/|$)/i.test(tok)) continue;
+        if (
+          /^(REPORT|PROTECT|STANDBY|EXTRA|W\.?A\.?D\.?|WORK\s+AS\s+DIRECTED|IN\s+UNIFORM)(\b|\/|$)/i.test(
+            tok
+          )
+        ) {
+          continue;
+        }
+
+        const fixedDeadheadMinutes = getFixedDeadheadDurationMinutes(tok);
+        if (fixedDeadheadMinutes !== null) {
+          trailingFixedMinutes += fixedDeadheadMinutes;
+          continue;
+        }
 
         const resolved = resolveAssignmentCodeInternal(tok, {
           service,
@@ -1265,17 +1624,25 @@ export function useTimetableStore() {
           const endTime =
             resolved.train.arriveTime ||
             resolved.train.stops[resolved.train.stops.length - 1]?.time;
-          const formatted = formatDutyTime(endTime, extraMinutes);
+          const addMinutes = trailingFixedMinutes > 0 ? trailingFixedMinutes : extraMinutes;
+          const formatted = formatDutyTime(endTime, addMinutes);
           offDutyResolutionCache.set(offDutyCacheKey, formatted);
           return formatted;
         }
         if (resolved.yardMove) {
-          const formatted = formatDutyTime(resolved.yardMove.arriveTime, extraMinutes);
+          const addMinutes = trailingFixedMinutes > 0 ? trailingFixedMinutes : extraMinutes;
+          const formatted = formatDutyTime(resolved.yardMove.arriveTime, addMinutes);
           offDutyResolutionCache.set(offDutyCacheKey, formatted);
           return formatted;
         }
         offDutyResolutionCache.set(offDutyCacheKey, null);
         return fallbackFromNotes();
+      }
+
+      if (trailingFixedMinutes > 0 && options?.onDuty && hasValidDutyTime(options.onDuty)) {
+        const formatted = formatDutyTime(options.onDuty, trailingFixedMinutes);
+        offDutyResolutionCache.set(offDutyCacheKey, formatted);
+        return formatted;
       }
 
       offDutyResolutionCache.set(offDutyCacheKey, null);
@@ -1422,7 +1789,7 @@ export function useTimetableStore() {
       _mode: 'merge' | 'replace',
       division?: DivisionId,
       options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
-    ): string => {
+    ): ImportTimetableResult => {
       const targetDivision: DivisionId = division || 'hoboken';
       const nowIso = new Date().toISOString();
       const sourceFile =
@@ -1437,6 +1804,74 @@ export function useTimetableStore() {
       const entryId =
         options?.fileId ||
         `tt_${targetDivision}_${effectiveIsoDate || 'undated'}_${Date.now()}`;
+
+      const currentDb = dbRef.current;
+      const refToday = getLocalTodayIso();
+      const currentActive = pickActiveFileForDate(currentDb.files[targetDivision], refToday);
+      const activeForComparison =
+        currentActive && currentActive.id !== options?.replaceFileId ? currentActive : null;
+
+      const classification = classifyDatedFileUpload(
+        effectiveIsoDate,
+        activeForComparison,
+        refToday
+      );
+
+      if (classification.outcome === 'scheduled' && effectiveIsoDate) {
+        const scheduledEntry: ScheduledTimetableEntry = {
+          id: entryId,
+          division: targetDivision,
+          sourceFile,
+          effectiveDate: effectiveDate || isoDateToUs(effectiveIsoDate),
+          effectiveIsoDate,
+          totalPages: incoming.meta.totalPages || 0,
+          trainCount: incoming.trains.length,
+          yardMoveCount: incoming.yardMoves.length,
+          uploadedAt: nowIso,
+        };
+        const nextScheduled: Record<DivisionId, ScheduledTimetableEntry[]> = {
+          ...scheduledTimetablesRef.current,
+          [targetDivision]: upsertScheduledTimetableList(
+            scheduledTimetablesRef.current[targetDivision],
+            scheduledEntry,
+            options?.replaceFileId
+          ),
+        };
+        scheduledTimetablesRef.current = nextScheduled;
+        setScheduledTimetables(nextScheduled);
+        return {
+          outcome: 'scheduled',
+          id: entryId,
+          effectiveDate: scheduledEntry.effectiveDate,
+          effectiveIsoDate,
+        };
+      }
+
+      if (classification.outcome === 'inactive') {
+        const inactiveEntry = toInactiveTimetableEntry(
+          {
+            id: entryId,
+            division: targetDivision,
+            sourceFile,
+            effectiveDate,
+            effectiveIsoDate,
+            totalPages: incoming.meta.totalPages || 0,
+            uploadedAt: nowIso,
+          },
+          classification.supersedingEffectiveDate
+        );
+        setInactiveTimetables((prev) => ({
+          ...prev,
+          [targetDivision]: upsertInactiveTimetableList(prev[targetDivision], inactiveEntry),
+        }));
+        return {
+          outcome: 'inactive',
+          id: entryId,
+          effectiveDate,
+          effectiveIsoDate,
+          supersedingEffectiveDate: classification.supersedingEffectiveDate,
+        };
+      }
 
       const entry: TimetableFileEntry = normalizeTimetableFileEntry(
         {
@@ -1453,31 +1888,160 @@ export function useTimetableStore() {
         targetDivision
       );
 
+      const supersededFiles = currentDb.files[targetDivision].filter((f) => {
+        if (options?.replaceFileId && f.id === options.replaceFileId) return false;
+        if (f.id === entry.id) return false;
+        if (entry.effectiveIsoDate && f.effectiveIsoDate === entry.effectiveIsoDate) return false;
+        return !f.effectiveIsoDate || f.effectiveIsoDate <= refToday;
+      });
+
       mutationSeqRef.current += 1;
       hasHydratedIdbRef.current = true;
-      setDb((prev) => ({
-        ...prev,
+
+      const syncNextDb: PersistedTimetableDatabase = {
+        ...currentDb,
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: {
-          ...prev.meta,
-          effectiveDate: effectiveDate || prev.meta.effectiveDate,
-          sourceFile: sourceFile || prev.meta.sourceFile,
-          totalPages: entry.totalPages || prev.meta.totalPages,
+          ...currentDb.meta,
+          effectiveDate: effectiveDate || currentDb.meta.effectiveDate,
+          sourceFile: sourceFile || currentDb.meta.sourceFile,
+          totalPages: entry.totalPages || currentDb.meta.totalPages,
         },
         files: {
-          ...prev.files,
-          [targetDivision]: upsertDivisionTimetableFile(
-            prev.files[targetDivision],
-            entry,
-            options?.replaceFileId
-          ),
+          ...currentDb.files,
+          [targetDivision]: [entry],
         },
-      }));
+      };
+      dbRef.current = syncNextDb;
 
-      return entryId;
+      setDb((prev) => {
+        const next: PersistedTimetableDatabase = {
+          ...prev,
+          schemaVersion: TIMETABLE_SCHEMA_VERSION,
+          meta: {
+            ...prev.meta,
+            effectiveDate: effectiveDate || prev.meta.effectiveDate,
+            sourceFile: sourceFile || prev.meta.sourceFile,
+            totalPages: entry.totalPages || prev.meta.totalPages,
+          },
+          files: {
+            ...prev.files,
+            [targetDivision]: [entry],
+          },
+        };
+        dbRef.current = next;
+        return next;
+      });
+
+      if (supersededFiles.length > 0) {
+        setInactiveTimetables((prev) => ({
+          ...prev,
+          [targetDivision]: supersededFiles.reduce(
+            (acc, f) =>
+              upsertInactiveTimetableList(
+                acc,
+                toInactiveTimetableEntry(f, effectiveDate || null)
+              ),
+            prev[targetDivision]
+          ),
+        }));
+      }
+
+      const filteredScheduled = scheduledTimetablesRef.current[targetDivision].filter(
+        (f) =>
+          f.id !== entry.id &&
+          !(entry.effectiveIsoDate && f.effectiveIsoDate === entry.effectiveIsoDate) &&
+          f.sourceFile.toLowerCase() !== entry.sourceFile.toLowerCase()
+      );
+      if (filteredScheduled.length !== scheduledTimetablesRef.current[targetDivision].length) {
+        const nextSched = {
+          ...scheduledTimetablesRef.current,
+          [targetDivision]: filteredScheduled,
+        };
+        scheduledTimetablesRef.current = nextSched;
+        setScheduledTimetables(nextSched);
+      }
+
+      setInactiveTimetables((prev) => {
+        const filtered = prev[targetDivision].filter(
+          (f) =>
+            !(entry.effectiveIsoDate && f.effectiveIsoDate === entry.effectiveIsoDate) &&
+            f.sourceFile.toLowerCase() !== entry.sourceFile.toLowerCase()
+        );
+        return filtered.length === prev[targetDivision].length
+          ? prev
+          : { ...prev, [targetDivision]: filtered };
+      });
+
+      return {
+        outcome: 'active',
+        id: entryId,
+        effectiveDate,
+        effectiveIsoDate,
+      };
     },
     []
   );
+
+  // Automatically promote any Scheduled Employee Schedule whose effective date has arrived
+  useEffect(() => {
+    if (!hasHydratedIdbRef.current || isLoading) return;
+    const divisions: DivisionId[] = ['hoboken', 'newark'];
+    for (const div of divisions) {
+      const due = scheduledTimetables[div]
+        .filter((f) => f.effectiveIsoDate <= todayIso)
+        .sort(compareDatedFilesAscending);
+      for (const scheduled of due) {
+        if (promotingScheduledIdsRef.current.has(scheduled.id)) continue;
+        promotingScheduledIdsRef.current.add(scheduled.id);
+        void (async () => {
+          try {
+            const record = await getRawSourceFile(
+              makeRawFileKey('scheduled_timetable', scheduled.id, div)
+            );
+            if (!record) {
+              setScheduledTimetables((prev) => ({
+                ...prev,
+                [div]: prev[div].filter((f) => f.id !== scheduled.id),
+              }));
+              return;
+            }
+            const file = storedRecordToFile(record);
+            const extracted = await extractUploadedTimetableFile(file);
+            if (extracted.dataset.trains.length > 0 || extracted.dataset.yardMoves.length > 0) {
+              const res = importTimetable(
+                extracted.dataset,
+                'merge',
+                div,
+                {
+                  effectiveDate: extracted.effectiveDisplay || scheduled.effectiveDate,
+                  fileId: scheduled.id,
+                }
+              );
+              if (res.outcome === 'active') {
+                await saveRawSourceFile({
+                  category: 'timetable',
+                  division: div,
+                  entryId: res.id,
+                  file,
+                  bytes: record.data,
+                });
+              }
+            }
+            await deleteRawSourceFile(
+              makeRawFileKey('scheduled_timetable', scheduled.id, div)
+            );
+            setScheduledTimetables((prev) => ({
+              ...prev,
+              [div]: prev[div].filter((f) => f.id !== scheduled.id),
+            }));
+          } finally {
+            promotingScheduledIdsRef.current.delete(scheduled.id);
+          }
+        })();
+      }
+    }
+  }, [isLoading, scheduledTimetables, todayIso, importTimetable]);
 
   const removeTimetableFile = useCallback((division: DivisionId, fileId: string) => {
     mutationSeqRef.current += 1;
@@ -1490,7 +2054,7 @@ export function useTimetableStore() {
       };
       const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
       const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      return {
+      const next: PersistedTimetableDatabase = {
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: latest
           ? {
@@ -1502,32 +2066,55 @@ export function useTimetableStore() {
           : EMPTY_TIMETABLE_DB.meta,
         files: nextFiles,
       };
+      dbRef.current = next;
+      return next;
     });
+  }, []);
+
+  const removeScheduledTimetableFile = useCallback((division: DivisionId, fileId: string) => {
+    void deleteRawSourceFile(makeRawFileKey('scheduled_timetable', fileId, division));
+    const next = {
+      ...scheduledTimetablesRef.current,
+      [division]: scheduledTimetablesRef.current[division].filter((f) => f.id !== fileId),
+    };
+    scheduledTimetablesRef.current = next;
+    setScheduledTimetables(next);
+  }, []);
+
+  const removeInactiveTimetableFile = useCallback((division: DivisionId, fileId: string) => {
+    setInactiveTimetables((prev) => ({
+      ...prev,
+      [division]: prev[division].filter((f) => f.id !== fileId),
+    }));
   }, []);
 
   const reprocessAllEntries = useCallback(() => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
-    setDb((prev) => ({
-      schemaVersion: TIMETABLE_SCHEMA_VERSION,
-      meta: prev.meta,
-      files: {
-        hoboken: prev.files.hoboken
-          .map((f) => normalizeTimetableFileEntry(f, 'hoboken'))
-          .sort(compareDatedFilesDescending)
-          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
-        newark: prev.files.newark
-          .map((f) => normalizeTimetableFileEntry(f, 'newark'))
-          .sort(compareDatedFilesDescending)
-          .slice(0, MAX_TIMETABLE_FILES_PER_DIVISION),
-      },
-    }));
+    const refToday = getLocalTodayIso();
+    setDb((prev) => {
+      const hobNorm = prev.files.hoboken.map((f) => normalizeTimetableFileEntry(f, 'hoboken'));
+      const nwkNorm = prev.files.newark.map((f) => normalizeTimetableFileEntry(f, 'newark'));
+      const activeHob = pickActiveFileForDate(hobNorm, refToday);
+      const activeNwk = pickActiveFileForDate(nwkNorm, refToday);
+      const next: PersistedTimetableDatabase = {
+        schemaVersion: TIMETABLE_SCHEMA_VERSION,
+        meta: prev.meta,
+        files: {
+          hoboken: activeHob ? [activeHob] : [],
+          newark: activeNwk ? [activeNwk] : [],
+        },
+      };
+      dbRef.current = next;
+      return next;
+    });
   }, []);
 
   const clearTimetableDivision = useCallback((division: DivisionId) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
     void deleteRawSourceFilesByPrefix(`timetable:${division}:`);
+    void deleteRawSourceFilesByPrefix(`scheduled_timetable:${division}:`);
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
         ...prev.files,
@@ -1535,7 +2122,7 @@ export function useTimetableStore() {
       };
       const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
       const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      return {
+      const next: PersistedTimetableDatabase = {
         schemaVersion: TIMETABLE_SCHEMA_VERSION,
         meta: latest
           ? {
@@ -1547,7 +2134,19 @@ export function useTimetableStore() {
           : EMPTY_TIMETABLE_DB.meta,
         files: nextFiles,
       };
+      dbRef.current = next;
+      return next;
     });
+    const nextSched = {
+      ...scheduledTimetablesRef.current,
+      [division]: [],
+    };
+    scheduledTimetablesRef.current = nextSched;
+    setScheduledTimetables(nextSched);
+    setInactiveTimetables((prev) => ({
+      ...prev,
+      [division]: [],
+    }));
   }, []);
 
   const clearAllTimetable = useCallback(() => {
@@ -1556,7 +2155,12 @@ export function useTimetableStore() {
     lastPersistedDbRef.current = EMPTY_TIMETABLE_DB;
     persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
     void deleteRawSourceFilesByPrefix('timetable:');
+    void deleteRawSourceFilesByPrefix('scheduled_timetable:');
+    dbRef.current = EMPTY_TIMETABLE_DB;
     setDb(EMPTY_TIMETABLE_DB);
+    scheduledTimetablesRef.current = { ...EMPTY_SCHEDULED_TIMETABLES };
+    setScheduledTimetables({ ...EMPTY_SCHEDULED_TIMETABLES });
+    setInactiveTimetables({ ...EMPTY_INACTIVE_TIMETABLES });
   }, []);
 
   const resetAllTimetable = useCallback(() => {
@@ -1569,6 +2173,7 @@ export function useTimetableStore() {
         if (mutationSeqRef.current !== reqSeq) return;
         lastPersistedDbRef.current = defaultDb;
         persistTimetableSnapshot(defaultDb);
+        dbRef.current = defaultDb;
         setDb(defaultDb);
       })
       .finally(() => {
@@ -1578,6 +2183,8 @@ export function useTimetableStore() {
 
   return {
     sources,
+    scheduledTimetables,
+    inactiveTimetables,
     trains: activeToday.trains,
     yardMoves: activeToday.yardMoves,
     meta: db.meta,
@@ -1593,6 +2200,8 @@ export function useTimetableStore() {
     resetTrainToBase,
     importTimetable,
     removeTimetableFile,
+    removeScheduledTimetableFile,
+    removeInactiveTimetableFile,
     reprocessAllEntries,
     clearTimetableDivision,
     clearAllTimetable,

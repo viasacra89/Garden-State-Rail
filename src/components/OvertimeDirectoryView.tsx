@@ -6,26 +6,28 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Flag,
   Search,
-  Star,
   X,
 } from 'lucide-react';
 import {
   CrewJob,
   DIVISIONS,
-  DivisionId,
 } from '../types/schedule';
 import { OffDutyLookupFn } from '../hooks/useTimetableStore';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
+  getHolidayWeekOptions,
   JobWeeklyOvertimeRow,
   OVERTIME_PAGE_SIZE,
+  OvertimeScheduleMode,
   OvertimeViewState,
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
 import {
   getPendingEffectiveDateInfo,
+  getWeekDates,
   hasValidDutyTime,
   INCOMPLETE_CREW_BOARD_MESSAGE,
 } from '../utils/scheduleResolver';
@@ -41,13 +43,11 @@ export type { JobWeeklyOvertimeRow, OvertimeViewState };
 interface OvertimeDirectoryViewProps {
   allJobs: CrewJob[];
   todayIso: string;
-  pinnedMyJobId: string | null;
   getOffDutyTime: OffDutyLookupFn;
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob;
   precomputedRows?: JobWeeklyOvertimeRow[];
   viewState?: OvertimeViewState;
   onChangeViewState?: React.Dispatch<React.SetStateAction<OvertimeViewState>>;
-  onTogglePinMyJob: (jobId: string) => void;
   onSelectJobInSchedule: (job: CrewJob) => void;
   onOpenImport?: () => void;
   isLoading?: boolean;
@@ -56,13 +56,11 @@ interface OvertimeDirectoryViewProps {
 export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React.memo(({
   allJobs,
   todayIso,
-  pinnedMyJobId,
   getOffDutyTime,
   getJobForDate,
   precomputedRows,
   viewState,
   onChangeViewState,
-  onTogglePinMyJob,
   onSelectJobInSchedule,
   onOpenImport,
   isLoading,
@@ -70,12 +68,44 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   const [localState, setLocalState] = useState<OvertimeViewState>(DEFAULT_OVERTIME_VIEW_STATE);
   const currentState = viewState ?? localState;
   const updateState = onChangeViewState ?? setLocalState;
-  const { search, divisionFilter, sortDirection, page, lastSelectedJobId } = currentState;
+  const { search, scheduleMode, weekStartIso, sortDirection, page, lastSelectedJobId } = currentState;
+
+  const currentWeekStartIso = useMemo(() => getWeekDates(todayIso)[0], [todayIso]);
+  const holidayWeekOptions = useMemo(() => getHolidayWeekOptions(todayIso), [todayIso]);
+
+  const activeHolidayWeekOption = useMemo(
+    () =>
+      holidayWeekOptions.find((opt) => opt.weekStartIso === weekStartIso) ??
+      holidayWeekOptions[0] ??
+      null,
+    [holidayWeekOptions, weekStartIso]
+  );
+
+  const selectedWeekReferenceIso = useMemo(() => {
+    if (scheduleMode === 'normal') return todayIso;
+    if (!activeHolidayWeekOption) return todayIso;
+    return activeHolidayWeekOption.weekStartIso === currentWeekStartIso
+      ? todayIso
+      : activeHolidayWeekOption.weekStartIso;
+  }, [scheduleMode, activeHolidayWeekOption, currentWeekStartIso, todayIso]);
 
   const setSearch = (nextSearch: string) =>
     updateState((prev) => ({ ...prev, search: nextSearch }));
-  const setDivisionFilter = (nextDiv: DivisionId | 'ALL') =>
-    updateState((prev) => ({ ...prev, divisionFilter: nextDiv }));
+  const setScheduleMode = (nextMode: OvertimeScheduleMode) =>
+    updateState((prev) => ({
+      ...prev,
+      scheduleMode: nextMode,
+      weekStartIso:
+        nextMode === 'holiday'
+          ? prev.weekStartIso ?? activeHolidayWeekOption?.weekStartIso ?? null
+          : prev.weekStartIso,
+    }));
+  const setHolidayWeekStartIso = (nextWeekStart: string) =>
+    updateState((prev) => ({
+      ...prev,
+      scheduleMode: 'holiday',
+      weekStartIso: nextWeekStart,
+    }));
   const setSortDirection = (
     updater: 'desc' | 'asc' | ((prev: 'desc' | 'asc') => 'desc' | 'asc')
   ) =>
@@ -92,8 +122,21 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   const computedRows = useMemo(
     () =>
       precomputedRows ??
-      computeJobWeeklyOvertimeRows(allJobs, todayIso, getOffDutyTime, getJobForDate),
-    [precomputedRows, allJobs, todayIso, getOffDutyTime, getJobForDate]
+      computeJobWeeklyOvertimeRows(
+        allJobs,
+        selectedWeekReferenceIso,
+        getOffDutyTime,
+        getJobForDate,
+        { ignoreHolidays: scheduleMode === 'normal' }
+      ),
+    [
+      precomputedRows,
+      allJobs,
+      selectedWeekReferenceIso,
+      scheduleMode,
+      getOffDutyTime,
+      getJobForDate,
+    ]
   );
 
   const sortedRows = useMemo(
@@ -105,23 +148,15 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
     const q = search.trim().toLowerCase();
     const qCompact = q.replace(/[-–—_\s]+/g, '');
     return sortedRows.filter((item) => {
-      if (divisionFilter !== 'ALL' && item.division !== divisionFilter) {
-        return false;
-      }
       if (!q) return true;
-      const haystack = `${item.job.symbol} ${item.job.role} ${item.job.terminal} ${item.workingDaysLabel}`.toLowerCase();
+      const haystack = `${item.job.symbol} ${item.job.role} ${item.isFlagman ? 'flag flagman cofl' : ''} ${item.job.terminal} ${item.workingDaysLabel}`.toLowerCase();
       if (haystack.includes(q)) return true;
       return qCompact.length > 0 && haystack.replace(/[-–—_\s]+/g, '').includes(qCompact);
     });
-  }, [sortedRows, divisionFilter, search]);
+  }, [sortedRows, search]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / OVERTIME_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-
-  const hasBothDivisions = useMemo(() => {
-    const divs = new Set(allJobs.map((j) => (j.division === 'newark' ? 'newark' : 'hoboken')));
-    return divs.size > 1;
-  }, [allJobs]);
 
   useEffect(() => {
     if (isLoading) return;
@@ -129,7 +164,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       updateState((prev) => {
         if (
           prev.search === '' &&
-          prev.divisionFilter === 'ALL' &&
+          prev.weekStartIso === null &&
           prev.page === 1 &&
           prev.lastSelectedJobId === null
         ) {
@@ -138,7 +173,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
         return {
           ...prev,
           search: '',
-          divisionFilter: 'ALL',
+          weekStartIso: null,
           page: 1,
           lastSelectedJobId: null,
         };
@@ -146,17 +181,17 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       return;
     }
 
-    const needsDivisionReset = !hasBothDivisions && divisionFilter !== 'ALL';
-    const nextPage = needsDivisionReset ? 1 : safePage;
-    const needsPageSync = page !== nextPage;
+    const needsWeekReset =
+      Boolean(weekStartIso) && !holidayWeekOptions.some((opt) => opt.weekStartIso === weekStartIso);
+    const needsPageSync = page !== safePage;
     const needsLastSelectedReset =
       Boolean(lastSelectedJobId) && !allJobs.some((j) => j.id === lastSelectedJobId);
 
-    if (needsDivisionReset || needsPageSync || needsLastSelectedReset) {
+    if (needsWeekReset || needsPageSync || needsLastSelectedReset) {
       updateState((prev) => ({
         ...prev,
-        divisionFilter: !hasBothDivisions ? 'ALL' : prev.divisionFilter,
-        page: !hasBothDivisions && prev.divisionFilter !== 'ALL' ? 1 : Math.min(prev.page, totalPages),
+        weekStartIso: needsWeekReset ? null : prev.weekStartIso,
+        page: needsWeekReset ? 1 : Math.min(prev.page, totalPages),
         lastSelectedJobId:
           prev.lastSelectedJobId && !allJobs.some((j) => j.id === prev.lastSelectedJobId)
             ? null
@@ -166,8 +201,8 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   }, [
     isLoading,
     allJobs,
-    hasBothDivisions,
-    divisionFilter,
+    weekStartIso,
+    holidayWeekOptions,
     page,
     safePage,
     totalPages,
@@ -185,7 +220,6 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
 
   const clearFilters = () => {
     setSearch('');
-    setDivisionFilter('ALL');
     setPage(1);
   };
 
@@ -201,7 +235,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {filteredRows.length > 0
                 ? `Showing ${rangeStart}–${rangeEnd} of ${filteredRows.length} ${filteredRows.length === 1 ? 'job' : 'jobs'} (25 per page)`
-                : 'Time over 8h per day summed across the current week'}
+                : 'Time over 8h per day (plus full worked hours on holidays) summed across the selected week'}
             </p>
           </div>
 
@@ -215,7 +249,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                   setSearch(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Search job, role, terminal..."
+                placeholder="Search job, role, Flagman, terminal..."
                 className="h-11 w-full rounded-md border border-slate-300 bg-white pl-8 pr-7 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:h-9 sm:text-xs"
               />
               {search && (
@@ -233,21 +267,62 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
               )}
             </div>
 
-            {hasBothDivisions && (
-              <select
-                value={divisionFilter}
-                onChange={(e) => {
-                  setDivisionFilter(e.target.value as DivisionId | 'ALL');
+            <div
+              role="group"
+              aria-label="Schedule mode"
+              className="inline-flex h-11 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950 sm:h-9"
+            >
+              <button
+                type="button"
+                aria-pressed={scheduleMode === 'normal'}
+                onClick={() => {
+                  setScheduleMode('normal');
                   setPage(1);
                 }}
-                aria-label="Filter by division"
-                className="h-11 rounded-md border border-slate-300 bg-white px-2.5 text-base font-medium text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:h-9 sm:text-xs"
+                className={`h-full rounded px-2.5 text-xs font-semibold transition-colors ${
+                  scheduleMode === 'normal'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
               >
-                <option value="ALL">All Divisions</option>
-                <option value="hoboken">{DIVISIONS.hoboken.shortLabel}</option>
-                <option value="newark">{DIVISIONS.newark.shortLabel}</option>
-              </select>
-            )}
+                Normal
+              </button>
+              <button
+                type="button"
+                aria-pressed={scheduleMode === 'holiday'}
+                onClick={() => {
+                  setScheduleMode('holiday');
+                  setPage(1);
+                }}
+                className={`h-full rounded px-2.5 text-xs font-semibold transition-colors ${
+                  scheduleMode === 'holiday'
+                    ? 'bg-amber-600 text-white shadow-sm dark:bg-amber-500 dark:text-slate-950'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                Holiday
+              </button>
+            </div>
+
+            <select
+              value={activeHolidayWeekOption?.weekStartIso ?? ''}
+              onChange={(e) => {
+                setHolidayWeekStartIso(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Select holiday week"
+              className={`h-11 max-w-full rounded-md border bg-white px-2.5 text-base font-medium outline-none transition-colors focus:border-blue-600 dark:bg-slate-950 sm:h-9 sm:text-xs ${
+                scheduleMode === 'holiday'
+                  ? 'border-amber-400 text-slate-900 dark:border-amber-600/70 dark:text-slate-100'
+                  : 'border-slate-300 text-slate-500 opacity-75 hover:opacity-100 dark:border-slate-700 dark:text-slate-400'
+              }`}
+            >
+              {holidayWeekOptions.map((opt) => (
+                <option key={opt.weekStartIso} value={opt.weekStartIso}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
 
             <button
               type="button"
@@ -321,21 +396,28 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Terminal</th>
                     <th className="px-3 py-2.5 font-semibold">Working Days</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">On Duty</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Weekly Overtime</th>
-                    <th className="w-10 px-2 py-2.5 text-right font-semibold">
-                      <span className="sr-only">Save My Job</span>
+                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                      Weekly Overtime
+                    </th>
+                    <th className="w-44 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                      Paid Hours{' '}
+                      <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                        (Normalized)
+                      </span>
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {pageRows.map((item, idx) => {
                     const rank = (safePage - 1) * OVERTIME_PAGE_SIZE + idx + 1;
-                    const isPinned = item.job.id === pinnedMyJobId;
                     const hasPositiveOt =
                       item.overtimeMinutes !== null && item.overtimeMinutes > 0;
 
                     const isLastSelected = item.job.id === lastSelectedJobId;
-                    const pendingInfo = getPendingEffectiveDateInfo(item.job, todayIso);
+                    const pendingInfo = getPendingEffectiveDateInfo(
+                      item.job,
+                      selectedWeekReferenceIso
+                    );
 
                     return (
                       <tr
@@ -356,8 +438,14 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                         </td>
                         <td className="px-3 py-3">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                              {item.job.symbol} {item.job.role}
+                            <span className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-slate-900 dark:text-white">
+                              <span>{item.job.symbol} {item.job.role}</span>
+                              {item.isFlagman && (
+                                <Flag
+                                  className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                  aria-label="Flagman"
+                                />
+                              )}
                             </span>
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                               {DIVISIONS[item.division].shortLabel}
@@ -367,7 +455,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                             {item.job.terminal || '—'} ·{' '}
                             <span
                               className={
-                                !hasValidDutyTime(item.onDuty)
+                                !item.usesFlagFallback && !hasValidDutyTime(item.onDuty)
                                   ? 'font-semibold text-red-600 dark:text-red-400'
                                   : ''
                               }
@@ -384,7 +472,11 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                               <span>{pendingInfo.warningMessage}</span>
                             </div>
                           )}
-                          {item.hasIncompleteDutyTime && (
+                          {item.usesFlagFallback ? (
+                            <div className="mt-1 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                              Flag
+                            </div>
+                          ) : item.hasIncompleteDutyTime ? (
                             <div
                               role="alert"
                               className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400"
@@ -392,7 +484,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                               <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
                             </div>
-                          )}
+                          ) : null}
                         </td>
                         <td className="hidden px-3 py-3 text-slate-700 dark:text-slate-300 sm:table-cell">
                           {item.job.terminal || '—'}
@@ -402,52 +494,58 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                         </td>
                         <td
                           className={`hidden px-3 py-3 font-mono text-xs tabular-nums sm:table-cell ${
-                            !hasValidDutyTime(item.onDuty)
+                            !item.usesFlagFallback && !hasValidDutyTime(item.onDuty)
                               ? 'font-semibold text-red-600 dark:text-red-400'
                               : 'text-slate-700 dark:text-slate-300'
                           }`}
                         >
                           {item.onDuty}
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
                           <div
                             className={`font-mono text-sm font-semibold tabular-nums ${
-                              hasPositiveOt
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-slate-600 dark:text-slate-400'
+                              item.usesFlagFallback
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : hasPositiveOt
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-600 dark:text-slate-400'
                             }`}
                           >
-                            {item.overtimeFormatted === '—'
-                              ? '—'
-                              : `${item.overtimeFormatted} OT`}
+                            {item.usesFlagFallback
+                              ? 'Flag'
+                              : item.usesDrillFallback
+                                ? 'Drill'
+                                : item.overtimeFormatted === '—'
+                                  ? '—'
+                                  : `${item.overtimeFormatted} OT`}
                           </div>
-                          {item.overtimeDaysCount > 0 && (
-                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                              {item.overtimeDaysCount}{' '}
-                              {item.overtimeDaysCount === 1 ? 'day' : 'days'} &gt; 8h
+                          {item.overtimeDecimalFormatted && (
+                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {item.overtimeDecimalFormatted}
                             </div>
                           )}
                         </td>
-                        <td
-                          className="px-2 py-3 text-right"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onTogglePinMyJob(item.job.id)}
-                            aria-label={
-                              isPinned
-                                ? `Unpin ${item.job.symbol} ${item.job.role} from My Job`
-                                : `Save ${item.job.symbol} ${item.job.role} as My Job`
-                            }
-                            className={`inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
-                              isPinned
-                                ? 'text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60'
-                                : 'text-slate-300 hover:bg-slate-100 hover:text-slate-500 dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300'
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div
+                            className={`font-mono text-sm font-semibold tabular-nums ${
+                              item.usesFlagFallback
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : item.paidMinutes !== null
+                                  ? 'text-slate-900 dark:text-white'
+                                  : 'text-slate-400 dark:text-slate-500'
                             }`}
                           >
-                            <Star className={`h-4 w-4 ${isPinned ? 'fill-current' : ''}`} />
-                          </button>
+                            {item.usesFlagFallback
+                              ? 'Flag'
+                              : item.usesDrillFallback
+                                ? 'Drill'
+                                : item.paidFormatted}
+                          </div>
+                          {item.paidDecimalFormatted && (
+                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {item.paidDecimalFormatted}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

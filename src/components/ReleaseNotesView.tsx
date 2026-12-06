@@ -9,6 +9,15 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.1.1',
+    changes: [
+      'Kept only the Active Crew Board, Active Employee Schedule, and current/upcoming Bulletins in the database and schedule pool; older Bulletins, Crew Boards, and Employee Schedules prior to the Active Crew Board date are marked "Inactive" in Local Files without loading into the database, while future-dated uploads stage as "Scheduled" until their effective date.',
+      'Snapshotted uploaded files immediately into local browser storage so Crew Boards, Employee Schedules, Bulletins, and Rosters continue functioning offline and across reloads even if the original local files are deleted.',
+      'Updated Flagman role parsing (including CO/FL jobs such as HF-82) so Flag roles without Off Duty or Total Hours display Daily Assignment details with no Train Numbers and ignore irrelevant CONTACT and VICE lines.',
+      'Updated Weekly Schedule calculations so Drill-only days display "Drill" for Paid Hours (Normalized) and Overtime.',
+    ],
+  },
+  {
     version: '1.1.0',
     changes: [
       'Renamed the Deadhead tab to Optionals (with header "Optionals (Pulled from utulocal60)").',
@@ -131,6 +140,7 @@ export const ReleaseNotesView: React.FC<ReleaseNotesViewProps> = React.memo(({ e
           </h2>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
             <li>some station codes are still messed up</li>
+            <li>figuring our DHSS and DHNY</li>
           </ul>
         </section>
 

@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   DollarSign,
+  Flag,
   FolderSync,
   MapPin,
   Menu,
@@ -44,18 +45,22 @@ import {
   SHOW_STATION_CODES_TAB,
   TAB_LABELS,
 } from './utils/appNavigation';
-import { ALL_DAYS, CrewJob, DayCode, DIVISIONS, DivisionId } from './types/schedule';
-import { formatDaysLabel } from './utils/crewboardParser';
+import { ALL_DAYS, CrewJob, DayCode, DivisionId } from './types/schedule';
+import { formatDaysLabel, isCrewJobFlagman } from './utils/crewboardParser';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
+  getHolidayWeekOptions,
+  jobHasAnyWorkingDutyTime,
   OvertimeViewState,
 } from './utils/overtimeCalculator';
 import {
   calculateDurationMinutes,
   calculateWeeklyOvertimeMinutes,
+  DailyOvertimeInput,
   formatDurationMinutes,
   getWeekDates,
+  hasValidDutyTime,
   resolveJobForDate,
 } from './utils/scheduleResolver';
 import {
@@ -72,6 +77,7 @@ import {
   markCurrentAppBuildId,
   reloadAllFilesForNewVersion,
   VersionReloadProgress,
+  VersionReloadResult,
 } from './utils/versionReload';
 
 const TAB_SCROLL_STORAGE_KEY = 'gs_rail_tab_scroll_v1';
@@ -498,26 +504,61 @@ export default function App() {
   const pinnedWeeklyOvertime = useMemo(() => {
     const job = store.pinnedMyJob;
     if (!job) return '—';
+    let isFlagmanJob = isCrewJobFlagman(job);
+    let hasWorkingDutyTime = jobHasAnyWorkingDutyTime(
+      job,
+      timetable.getOffDutyTime,
+      store.todayIso
+    );
     const weekDates = getWeekDates(store.todayIso);
-    const dailyDurations: Array<number | null> = [];
+    const dailyOvertimeInputs: Array<DailyOvertimeInput | null> = [];
+    let hasAnyWorkingDay = false;
+    let hasHolidayOff = false;
+    let hasDrillDay = false;
     for (const d of weekDates) {
       const dateJob = store.getJobForDate(job, d);
+      if (isCrewJobFlagman(dateJob)) {
+        isFlagmanJob = true;
+      }
       const row = resolveJobForDate(dateJob, d, [], null);
       if (row.status === 'RELIEF' || row.status === 'UNSCHEDULED') {
-        dailyDurations.push(null);
+        dailyOvertimeInputs.push(null);
         continue;
       }
+      if (row.status === 'HOLIDAY_OFF') {
+        hasHolidayOff = true;
+        dailyOvertimeInputs.push(null);
+        continue;
+      }
+      hasAnyWorkingDay = true;
+      const isWorkingHoliday = row.status === 'HOLIDAY' || Boolean(row.holidayName);
       const offDuty = timetable.getOffDutyTime(row.assignment, {
         dayCode: row.dayCode,
-        isHoliday: row.status === 'HOLIDAY' || Boolean(row.holidayName),
+        isHoliday: Boolean(row.usesHolidayTimetable),
         role: dateJob.role,
         targetDate: row.date,
         onDuty: row.onDuty,
         notes: dateJob.notes,
       });
-      dailyDurations.push(calculateDurationMinutes(row.onDuty, offDuty));
+      if (offDuty === 'Drill') {
+        hasDrillDay = true;
+      }
+      const duration = calculateDurationMinutes(row.onDuty, offDuty);
+      if (hasValidDutyTime(offDuty) || duration !== null) {
+        hasWorkingDutyTime = true;
+      }
+      dailyOvertimeInputs.push({
+        durationMinutes: duration,
+        isHoliday: isWorkingHoliday,
+        isWorking: true,
+      });
     }
-    return formatDurationMinutes(calculateWeeklyOvertimeMinutes(dailyDurations));
+    if (isFlagmanJob && !hasWorkingDutyTime) return 'Flag';
+    if (hasDrillDay) return 'Drill';
+    const computedOt = calculateWeeklyOvertimeMinutes(dailyOvertimeInputs);
+    const finalOt =
+      computedOt !== null ? computedOt : !hasAnyWorkingDay && hasHolidayOff ? 0 : null;
+    return formatDurationMinutes(finalOt);
   }, [store.pinnedMyJob, store.todayIso, store.getJobForDate, timetable.getOffDutyTime]);
 
   const [overtimeWarmReady, setOvertimeWarmReady] = useState(false);
@@ -583,30 +624,62 @@ export default function App() {
     }
   }, [activeTab, overtimeWarmReady]);
 
+  const [overtimeViewState, setOvertimeViewState] = useState<OvertimeViewState>(
+    DEFAULT_OVERTIME_VIEW_STATE
+  );
+
   const shouldComputeOvertime =
     (overtimeWarmReady || activeTab === 'overtime') &&
     store.pooledJobs.length > 0 &&
     !timetable.isLoading;
 
+  const overtimeHolidayWeekOptions = useMemo(
+    () => getHolidayWeekOptions(store.todayIso),
+    [store.todayIso]
+  );
+
+  const overtimeCurrentWeekStartIso = useMemo(
+    () => getWeekDates(store.todayIso)[0],
+    [store.todayIso]
+  );
+
+  const overtimeTargetDate = useMemo(() => {
+    if (overtimeViewState.scheduleMode === 'normal') {
+      return store.todayIso;
+    }
+    const matched =
+      overtimeHolidayWeekOptions.find(
+        (opt) => opt.weekStartIso === overtimeViewState.weekStartIso
+      ) ?? overtimeHolidayWeekOptions[0];
+    if (!matched) return store.todayIso;
+    return matched.weekStartIso === overtimeCurrentWeekStartIso
+      ? store.todayIso
+      : matched.weekStartIso;
+  }, [
+    overtimeViewState.scheduleMode,
+    overtimeViewState.weekStartIso,
+    overtimeHolidayWeekOptions,
+    overtimeCurrentWeekStartIso,
+    store.todayIso,
+  ]);
+
   const precomputedOvertimeRows = useMemo(() => {
     if (!shouldComputeOvertime) return undefined;
     return computeJobWeeklyOvertimeRows(
       store.pooledJobs,
-      store.todayIso,
+      overtimeTargetDate,
       timetable.getOffDutyTime,
-      store.getJobForDate
+      store.getJobForDate,
+      { ignoreHolidays: overtimeViewState.scheduleMode === 'normal' }
     );
   }, [
     shouldComputeOvertime,
     store.pooledJobs,
-    store.todayIso,
+    overtimeTargetDate,
+    overtimeViewState.scheduleMode,
     timetable.getOffDutyTime,
     store.getJobForDate,
   ]);
-
-  const [overtimeViewState, setOvertimeViewState] = useState<OvertimeViewState>(
-    DEFAULT_OVERTIME_VIEW_STATE
-  );
   const navigateToTab = useCallback(
     (
       nextTab: ActiveTab,
@@ -782,11 +855,14 @@ export default function App() {
     [store.pooledJobs, handleSelectDivision, store.setSelectedJobId, navigateToTab]
   );
 
+  const [isManualReloading, setIsManualReloading] = useState(false);
+
   const handleClearAllUploads = useCallback(() => {
     versionReloadEpochRef.current += 1;
     versionReloadRunningRef.current = false;
     versionReloadDoneRef.current = true;
     markCurrentAppBuildId();
+    setIsManualReloading(false);
     setVersionReloadProgress(null);
     setVersionReloadNotice(null);
     store.clearAllSources();
@@ -801,6 +877,49 @@ export default function App() {
     setOvertimeViewState(DEFAULT_OVERTIME_VIEW_STATE);
   }, [store.clearAllSources, timetable.clearAllTimetable, rosterStore.clearRoster, popCurrentOverlays]);
 
+  const handleReloadAllUploads = useCallback(
+    async (
+      onProgress?: (progress: VersionReloadProgress) => void
+    ): Promise<VersionReloadResult | null> => {
+      if (versionReloadRunningRef.current) return null;
+      versionReloadRunningRef.current = true;
+      setIsManualReloading(true);
+      setVersionReloadNotice(null);
+      const startEpoch = versionReloadEpochRef.current;
+
+      try {
+        const result = await reloadAllFilesForNewVersion({
+          isAborted: () => versionReloadEpochRef.current !== startEpoch,
+          importSourceJobs: (...args) =>
+            versionReloadContextRef.current.importSourceJobs(...args),
+          importTimetable: (...args) =>
+            versionReloadContextRef.current.importTimetable(...args),
+          mergeBulletin: (...args) =>
+            versionReloadContextRef.current.mergeBulletin(...args),
+          saveRoster: (...args) =>
+            versionReloadContextRef.current.saveRoster(...args),
+          reprocessCrewBoardEntries: () =>
+            versionReloadContextRef.current.reprocessCrewBoardEntries(),
+          reprocessTimetableEntries: () =>
+            versionReloadContextRef.current.reprocessTimetableEntries(),
+          onProgress: (progress) => {
+            if (versionReloadEpochRef.current === startEpoch) {
+              onProgress?.(progress);
+            }
+          },
+        });
+        if (versionReloadEpochRef.current === startEpoch) {
+          versionReloadDoneRef.current = true;
+        }
+        return result;
+      } finally {
+        versionReloadRunningRef.current = false;
+        setIsManualReloading(false);
+      }
+    },
+    []
+  );
+
   const versionReloadContextRef = useRef({
     hasLoadedFiles: false,
     importSourceJobs: store.importSourceJobs,
@@ -814,8 +933,12 @@ export default function App() {
     hasLoadedFiles:
       store.sources.hoboken.files.length > 0 ||
       store.sources.newark.files.length > 0 ||
+      store.scheduledCrewBoards.hoboken.length > 0 ||
+      store.scheduledCrewBoards.newark.length > 0 ||
       timetable.sources.hoboken.files.length > 0 ||
       timetable.sources.newark.files.length > 0 ||
+      timetable.scheduledTimetables.hoboken.length > 0 ||
+      timetable.scheduledTimetables.newark.length > 0 ||
       store.bulletins.length > 0 ||
       Boolean(rosterStore.roster),
     importSourceJobs: store.importSourceJobs,
@@ -973,14 +1096,14 @@ export default function App() {
       persistTabScrollState(activeTab, scrollPositionsRef.current);
       setOvertimeViewState((prev) =>
         prev.search === '' &&
-        prev.divisionFilter === 'ALL' &&
+        prev.weekStartIso === null &&
         prev.page === 1 &&
         prev.lastSelectedJobId === null
           ? prev
           : {
               ...prev,
               search: '',
-              divisionFilter: 'ALL',
+              weekStartIso: null,
               page: 1,
               lastSelectedJobId: null,
             }
@@ -1002,7 +1125,6 @@ export default function App() {
     }
   }, [rosterStore.isLoading, rosterStore.roster, activeTab]);
 
-  const currentDivision = DIVISIONS[activeDivision];
   const currentTabLabel = TAB_LABELS[activeTab];
 
   return (
@@ -1063,8 +1185,14 @@ export default function App() {
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       My Job
                     </div>
-                    <div className="truncate font-mono text-sm font-semibold">
-                      {store.pinnedMyJob.symbol} {store.pinnedMyJob.role}
+                    <div className="flex items-center gap-1.5 truncate font-mono text-sm font-semibold">
+                      <span className="truncate">{store.pinnedMyJob.symbol} {store.pinnedMyJob.role}</span>
+                      {isCrewJobFlagman(store.pinnedMyJob) && (
+                        <Flag
+                          className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                          aria-label="Flagman"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1077,9 +1205,17 @@ export default function App() {
                   </div>
                   <div
                     title={`Overtime: ${pinnedWeeklyOvertime}`}
-                    className="truncate font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500"
+                    className={`truncate font-mono text-[11px] tabular-nums ${
+                      pinnedWeeklyOvertime === 'Flag'
+                        ? 'font-semibold text-amber-700 dark:text-amber-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
                   >
-                    {pinnedWeeklyOvertime === '—' ? '—' : `${pinnedWeeklyOvertime} OT`}
+                    {pinnedWeeklyOvertime === '—' ||
+                    pinnedWeeklyOvertime === 'Flag' ||
+                    pinnedWeeklyOvertime === 'Drill'
+                      ? pinnedWeeklyOvertime
+                      : `${pinnedWeeklyOvertime} OT`}
                   </div>
                 </div>
               </button>
@@ -1261,28 +1397,11 @@ export default function App() {
                 <Menu className="h-5 w-5" />
               </button>
               <div className="flex min-w-0 items-center gap-2 text-sm">
-                {activeTab === 'schedule' ? (
-                  <>
-                    <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                      {currentTabLabel}
-                    </span>
-                    <span
-                      className="text-slate-300 dark:text-slate-700"
-                      aria-hidden="true"
-                    >
-                      /
-                    </span>
-                    <h1 className="truncate font-semibold text-slate-900 dark:text-white">
-                      {currentDivision.label}
-                    </h1>
-                  </>
-                ) : (
-                  <h1 className="truncate font-semibold text-slate-900 dark:text-white">
-                    {activeTab === 'deadhead'
-                      ? 'Optionals (Pulled from utulocal60)'
-                      : currentTabLabel}
-                  </h1>
-                )}
+                <h1 className="truncate font-semibold text-slate-900 dark:text-white">
+                  {activeTab === 'deadhead'
+                    ? 'Optionals (Pulled from utulocal60)'
+                    : currentTabLabel}
+                </h1>
               </div>
             </div>
 
@@ -1341,10 +1460,6 @@ export default function App() {
           {visitedTabs.schedule && (
             <div className={activeTab === 'schedule' ? 'block' : 'hidden'}>
               <MyScheduleView
-                activeDivision={activeDivision}
-                divisionLabel={currentDivision.label}
-                onSelectDivision={handleSelectDivision}
-                jobs={store.jobs}
                 allJobs={store.pooledJobs}
                 myJob={store.activeJob}
                 pinnedMyJobId={store.pinnedMyJobId}
@@ -1379,13 +1494,11 @@ export default function App() {
               <OvertimeDirectoryView
                 allJobs={store.pooledJobs}
                 todayIso={store.todayIso}
-                pinnedMyJobId={store.pinnedMyJobId}
                 getOffDutyTime={timetable.getOffDutyTime}
                 getJobForDate={store.getJobForDate}
                 precomputedRows={precomputedOvertimeRows}
                 viewState={overtimeViewState}
                 onChangeViewState={setOvertimeViewState}
-                onTogglePinMyJob={store.togglePinMyJob}
                 onSelectJobInSchedule={handleSelectJobInSchedule}
                 onOpenImport={handleOpenImport}
                 isLoading={store.isLoading}
@@ -1425,18 +1538,31 @@ export default function App() {
             <div className={activeTab === 'import' ? 'block' : 'hidden'}>
               <ImportExportView
                 sources={store.sources}
+                scheduledCrewBoards={store.scheduledCrewBoards}
+                inactiveCrewBoards={store.inactiveCrewBoards}
                 timetableSources={timetable.sources}
+                scheduledTimetables={timetable.scheduledTimetables}
+                inactiveTimetables={timetable.inactiveTimetables}
                 bulletins={store.bulletins}
+                inactiveBulletins={store.inactiveBulletins}
                 roster={rosterStore.roster}
                 todayIso={store.todayIso}
                 onImportSourceJobs={store.importSourceJobs}
                 onImportTimetable={timetable.importTimetable}
                 onMergeBulletin={store.mergeBulletin}
                 onRemoveBulletin={store.removeBulletin}
+                onMarkBulletinFilenameIfInactive={store.markBulletinFilenameIfInactive}
+                onRemoveInactiveBulletin={store.removeInactiveBulletin}
                 onRemoveSourceFile={store.removeSourceFile}
+                onRemoveScheduledSourceFile={store.removeScheduledSourceFile}
+                onRemoveInactiveSourceFile={store.removeInactiveSourceFile}
                 onRemoveTimetableFile={timetable.removeTimetableFile}
+                onRemoveScheduledTimetableFile={timetable.removeScheduledTimetableFile}
+                onRemoveInactiveTimetableFile={timetable.removeInactiveTimetableFile}
                 onSaveRoster={rosterStore.setRoster}
                 onRemoveRoster={rosterStore.clearRoster}
+                onReloadAllUploads={handleReloadAllUploads}
+                isReloadingAllUploads={isManualReloading || Boolean(versionReloadProgress)}
                 onClearAllUploads={handleClearAllUploads}
               />
             </div>

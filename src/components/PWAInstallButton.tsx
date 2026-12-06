@@ -288,7 +288,7 @@ export const OfflineIndicator: React.FC = () => {
     >
       <div className="flex items-center gap-2">
         <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-        <span>Offline mode — Saved schedules and roster remain available.</span>
+        <span>Offline mode — Saved schedules, roster, and Optionals remain available.</span>
       </div>
       <button
         type="button"

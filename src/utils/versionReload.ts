@@ -8,8 +8,10 @@ import {
 } from '../types/schedule';
 import {
   compareBulletinsAscending,
+  ImportCrewBoardResult,
   MergeBulletinOutcome,
 } from '../hooks/useCrewBoardStore';
+import { ImportTimetableResult } from '../hooks/useTimetableStore';
 import { SaveRosterPayload } from '../hooks/useRosterStore';
 import { isoDateToUs } from './effectiveDate';
 import {
@@ -31,7 +33,7 @@ export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
 export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.1';
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;
@@ -113,13 +115,13 @@ export interface VersionReloadParams {
     mode: 'merge' | 'replace',
     newMeta?: Partial<CrewBoardMeta>,
     options?: { replaceFileId?: string; fileId?: string }
-  ) => string;
+  ) => ImportCrewBoardResult;
   importTimetable: (
     incoming: TimetableDataset,
     mode: 'merge' | 'replace',
     division?: DivisionId,
     options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
-  ) => string;
+  ) => ImportTimetableResult;
   mergeBulletin: (
     entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
     options?: { replaceBulletinId?: string }
@@ -144,8 +146,12 @@ export async function reloadAllFilesForNewVersion(
     return { aborted: true, reloadedCount: 0, failedCount: 0 };
   }
 
-  const crewBoardRecords = records.filter((r) => r.category === 'crewboard');
-  const timetableRecords = records.filter((r) => r.category === 'timetable');
+  const crewBoardRecords = records
+    .filter((r) => r.category === 'crewboard' || r.category === 'scheduled_crewboard')
+    .sort((a, b) => (a.category === b.category ? 0 : a.category === 'crewboard' ? -1 : 1));
+  const timetableRecords = records
+    .filter((r) => r.category === 'timetable' || r.category === 'scheduled_timetable')
+    .sort((a, b) => (a.category === b.category ? 0 : a.category === 'timetable' ? -1 : 1));
   const bulletinRecords = records.filter((r) => r.category === 'bulletin');
   const rosterRecords = records.filter((r) => r.category === 'roster');
 
@@ -171,7 +177,7 @@ export async function reloadAllFilesForNewVersion(
         if (extracted.jobs.length > 0) {
           const division: DivisionId =
             record.division || extracted.detectedDivision || 'hoboken';
-          params.importSourceJobs(
+          const result = params.importSourceJobs(
             division,
             extracted.jobs,
             'merge',
@@ -186,6 +192,22 @@ export async function reloadAllFilesForNewVersion(
               fileId: record.entryId,
             }
           );
+          if (result.outcome === 'inactive') {
+            await deleteRawSourceFile(record.id);
+          } else {
+            const targetCategory =
+              result.outcome === 'scheduled' ? 'scheduled_crewboard' : 'crewboard';
+            if (record.category !== targetCategory || result.id !== record.entryId) {
+              await saveRawSourceFile({
+                category: targetCategory,
+                division,
+                entryId: result.id,
+                file,
+                bytes: record.data,
+              });
+              await deleteRawSourceFile(record.id);
+            }
+          }
           reloadedCount += 1;
         }
       } catch (err) {
@@ -210,11 +232,27 @@ export async function reloadAllFilesForNewVersion(
         if (extracted.dataset.trains.length > 0 || extracted.dataset.yardMoves.length > 0) {
           const division: DivisionId =
             record.division || extracted.detectedDivision || 'hoboken';
-          params.importTimetable(extracted.dataset, 'merge', division, {
+          const result = params.importTimetable(extracted.dataset, 'merge', division, {
             effectiveDate: extracted.effectiveDisplay,
             replaceFileId: record.entryId,
             fileId: record.entryId,
           });
+          if (result.outcome === 'inactive') {
+            await deleteRawSourceFile(record.id);
+          } else {
+            const targetCategory =
+              result.outcome === 'scheduled' ? 'scheduled_timetable' : 'timetable';
+            if (record.category !== targetCategory || result.id !== record.entryId) {
+              await saveRawSourceFile({
+                category: targetCategory,
+                division,
+                entryId: result.id,
+                file,
+                bytes: record.data,
+              });
+              await deleteRawSourceFile(record.id);
+            }
+          }
           reloadedCount += 1;
         }
       } catch (err) {
@@ -296,6 +334,7 @@ export async function reloadAllFilesForNewVersion(
             category: 'bulletin',
             entryId: mergeResult.bulletinId,
             file,
+            bytes: record.data,
           });
           await deleteRawSourceFile(record.id);
         }

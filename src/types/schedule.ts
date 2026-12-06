@@ -59,6 +59,7 @@ export interface CrewJob {
   division?: DivisionId;
   symbol: string;
   role: CrewRole;
+  isFlagman?: boolean;
   terminal: string;
   category: JobCategory;
   regularSchedules: ScheduleRule[];
@@ -96,6 +97,8 @@ export interface CrewBoardMeta {
   totalPages: number;
 }
 
+export type ImportDatedFileOutcome = 'active' | 'scheduled' | 'inactive';
+
 export interface CrewBoardFileEntry {
   id: string;
   division: DivisionId;
@@ -104,6 +107,28 @@ export interface CrewBoardFileEntry {
   effectiveIsoDate: string | null;
   totalPages: number;
   jobs: CrewJob[];
+  uploadedAt: string;
+}
+
+export interface ScheduledCrewBoardEntry {
+  id: string;
+  division: DivisionId;
+  sourceFile: string;
+  effectiveDate: string;
+  effectiveIsoDate: string;
+  totalPages: number;
+  jobCount: number;
+  uploadedAt: string;
+}
+
+export interface InactiveCrewBoardEntry {
+  id: string;
+  division: DivisionId;
+  sourceFile: string;
+  effectiveDate: string;
+  effectiveIsoDate: string | null;
+  totalPages: number;
+  supersedingEffectiveDate?: string | null;
   uploadedAt: string;
 }
 
@@ -122,11 +147,30 @@ export interface CrewBulletinEntry {
   uploadedAt: string;
 }
 
+export type InactiveBulletinReason = 'before_active_crew_board' | 'expired';
+
+export interface InactiveBulletinEntry {
+  id: string;
+  bulletinCode?: string | null;
+  bulletinNumber: number | null;
+  isRevised?: boolean;
+  sourceFile: string;
+  effectiveDate: string;
+  effectiveIsoDate?: string | null;
+  expiresDate?: string | null;
+  expiresIsoDate?: string | null;
+  divisionHint?: DivisionId | null;
+  reason: InactiveBulletinReason;
+  supersedingCrewBoardDate?: string | null;
+  uploadedAt: string;
+}
+
 export interface ResolvedDailySchedule {
   date: string;         // YYYY-MM-DD
   dayCode: DayCode;
   holidayName: string | null;
-  status: 'SCHEDULED' | 'HOLIDAY' | 'RELIEF' | 'UNSCHEDULED' | 'OVERRIDE';
+  usesHolidayTimetable?: boolean;
+  status: 'SCHEDULED' | 'HOLIDAY' | 'HOLIDAY_OFF' | 'RELIEF' | 'UNSCHEDULED' | 'OVERRIDE';
   onDuty: string;
   hos: string;
   assignment: string;
@@ -220,6 +264,29 @@ export interface TimetableFileEntry {
   totalPages: number;
   trains: TrainSchedule[];
   yardMoves: YardFuelMove[];
+  uploadedAt: string;
+}
+
+export interface ScheduledTimetableEntry {
+  id: string;
+  division: DivisionId;
+  sourceFile: string;
+  effectiveDate: string;
+  effectiveIsoDate: string;
+  totalPages: number;
+  trainCount: number;
+  yardMoveCount: number;
+  uploadedAt: string;
+}
+
+export interface InactiveTimetableEntry {
+  id: string;
+  division: DivisionId;
+  sourceFile: string;
+  effectiveDate: string;
+  effectiveIsoDate: string | null;
+  totalPages: number;
+  supersedingEffectiveDate?: string | null;
   uploadedAt: string;
 }
 

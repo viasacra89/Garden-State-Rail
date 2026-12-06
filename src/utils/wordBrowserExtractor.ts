@@ -7,12 +7,15 @@ import {
 } from './bulletinParser';
 import {
   extractLeadingHosFromAssignment,
+  hasShiftDurationNoteLine,
   HOLIDAY_EXPR_SRC,
   isHolidayLabel,
   matchTerminalHeading,
   parseCrewBoardPages,
   parsePlainTextCrewBoard,
   PdfPageInput,
+  ROLE_RE,
+  ROLE_TOKEN_SRC,
 } from './crewboardParser';
 import { parseRosterWordRows, RosterParseResult } from './rosterParser';
 import { parseEmployeeSchedulePages, PdfPageItems } from './timetableParser';
@@ -481,7 +484,7 @@ const CREW_HOS_PARENS_RE = /^\([0-9A-Za-z]{1,4}\)$/;
 const CREW_HOS_BARE_RE = /^(1|2|2R1|R1|R2)$/i;
 const CREW_ROAD_SYM_RE = /^[A-Z]{2}-\d{2,3}$/;
 const CREW_EXTRA_SYM_RE = /^O[A-Z]{3,5}\d+$/;
-const CREW_ROLE_RE = /^(CO|AC|TC|COND)$/;
+const CREW_ROLE_RE = ROLE_RE;
 const CREW_YARD_SYM_RE = /^(Y[A-Z]-\d{2,3}|UM-81)$/;
 
 /**
@@ -572,6 +575,10 @@ function normalizeHosToken(val: string): string {
   return trimmed;
 }
 
+function cleanRawRoleToken(val: string): string {
+  return val.trim().toUpperCase().replace(/\s+/g, ' ');
+}
+
 /**
  * Convert segmented Word Crew Board pages into virtual PDF coordinate items
  * matching crewboardParser.ts exact column bands:
@@ -598,16 +605,21 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
     page.rows.forEach((row, idx) => {
       // crewboardParser sorts Y descending (top of page = higher Y)
       const y = (totalRows - idx + 20) * 18;
-      const line = row.rawText.trim();
+      const line = row.rawText
+        .replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-')
+        .replace(/[\u00A0\u2007\u202F]/g, ' ')
+        .replace(/\b([A-Za-z]{2}|[Yy][A-Za-z]|[Uu][Mm])\s*-\s*(\d{2,3})\b/g, '$1-$2')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!line) return;
 
       const normalizeWordSymCell = (val: string) =>
         val
           .replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-')
-          .replace(/\u00A0/g, ' ')
+          .replace(/[\u00A0\u2007\u202F]/g, ' ')
           .trim()
           .toUpperCase()
-          .replace(/^([A-Z]{2})\s*-\s*(\d{2,3})$/, '$1-$2');
+          .replace(/^([A-Z]{2}|Y[A-Z]|UM)\s*-\s*(\d{2,3})$/, '$1-$2');
 
       const firstCellUpper = normalizeWordSymCell(row.cells[0] || '');
       const secondCellUpper = normalizeWordSymCell(row.cells[1] || '');
@@ -650,7 +662,11 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
       const hasScheduleOrIdentity = hasRowSymbolOrTime;
 
       if (
-        (!hasScheduleOrIdentity && /FRA\s*-?\s*H\.?O\.?S/i.test(line)) ||
+        (!hasScheduleOrIdentity &&
+          (/FRA\s*-?\s*H\.?O\.?S/i.test(line) ||
+            (/\*\*\*ALL HOLIDAYS/i.test(line) && !CREW_INLINE_TIME_RE.test(line)) ||
+            (hasShiftDurationNoteLine(line) &&
+              !/REPORT TO|YARDMASTER|YDMSTR|DIRECTED BY/i.test(line)))) ||
         (line.startsWith('**') && !CREW_INLINE_TIME_RE.test(line))
       ) {
         const cleaned = line.startsWith('**') || !/FRA\s*-?\s*H\.?O\.?S/i.test(line)
@@ -662,7 +678,13 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
 
       // Table or tab-separated multi-cell rows
       if (row.isTableRow && row.cells.length >= 2) {
-        let cells = row.cells.map((c) => c.replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-').trim());
+        let cells = row.cells.map((c) =>
+          c
+            .replace(/[\u2010-\u2015\u2212\uFFFD]/g, '-')
+            .replace(/[\u00A0\u2007\u202F]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        );
 
         // Handle leading index/bullet/tag cell before a Symbol cell (e.g. ["1.", "DO-45", "CO", ...])
         if (
@@ -679,13 +701,15 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
           cells = cells.slice(1);
         }
 
-        // Handle combined "DO-01 CO" in cell 0 by splitting symbol onto y+6 and role onto y
+        // Handle combined "DO-01 CO" or "DO-01 CO/FL" in cell 0 by splitting symbol onto y+6 and role onto y
         if (cells[0]) {
           const normCell0 = normalizeWordSymCell(cells[0]);
-          const symRole = normCell0.match(/^([A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\s+(CO|AC|TC|COND)$/i);
+          const symRole = normCell0.match(
+            new RegExp(`^([A-Z]{2}\\s*-\\s*\\d{2,3}|O[A-Z]{3,5}\\d+)\\s+(${ROLE_TOKEN_SRC})$`, 'i')
+          );
           if (symRole) {
             items.push({ x: 40, y: y + 6, str: symRole[1].replace(/\s+/g, '').toUpperCase() });
-            cells[0] = symRole[2].toUpperCase();
+            cells[0] = cleanRawRoleToken(symRole[2]);
             insideJob = true;
           } else if (
             CREW_ROAD_SYM_RE.test(normCell0) ||
@@ -703,10 +727,10 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
           (CREW_ROAD_SYM_RE.test(cells[0]) ||
             CREW_EXTRA_SYM_RE.test(cells[0]) ||
             CREW_YARD_SYM_RE.test(cells[0])) &&
-          CREW_ROLE_RE.test(cells[1].toUpperCase())
+          CREW_ROLE_RE.test(cells[1].trim().toUpperCase())
         ) {
           items.push({ x: 40, y: y + 6, str: cells[0] });
-          cells = [cells[1].toUpperCase(), ...cells.slice(2)];
+          cells = [cleanRawRoleToken(cells[1]), ...cells.slice(2)];
           insideJob = true;
         }
 
@@ -768,11 +792,15 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
             (CREW_ROAD_SYM_RE.test(up) || CREW_EXTRA_SYM_RE.test(up) || CREW_ROLE_RE.test(up)) &&
             !placed.has(0)
           ) {
-            items.push({ x: 40, y, str: up });
+            const isSym = CREW_ROAD_SYM_RE.test(up) || CREW_EXTRA_SYM_RE.test(up);
+            items.push({ x: 40, y, str: isSym ? up : cleanRawRoleToken(up) });
             placed.add(0);
-            if (CREW_ROAD_SYM_RE.test(up) || CREW_EXTRA_SYM_RE.test(up)) insideJob = true;
+            if (isSym) insideJob = true;
+          } else if (c === 1 && !placed.has(0) && CREW_ROLE_RE.test(up)) {
+            items.push({ x: 40, y, str: cleanRawRoleToken(up) });
+            placed.add(0);
           } else if (c === 1 && placed.has(0) && !placed.has(1) && CREW_ROLE_RE.test(up)) {
-            items.push({ x: 80, y, str: up });
+            items.push({ x: 80, y, str: cleanRawRoleToken(up) });
           } else if (CREW_TIME_RE.test(val) && !placed.has(1)) {
             items.push({ x: 120, y, str: val });
             placed.add(1);
@@ -832,12 +860,12 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
 
       // Case 1: Combined symbol + role + schedule row e.g. "DO-01 CO 05:28 AM WED-THU (1) 6612-DHNY-6627"
       const combinedSymRole = line.match(
-        /^([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\s+(CO|AC|TC|COND)(?:\s+(.*))?$/i
+        new RegExp(`^([A-Z]{2}-\\d{2,3}|O[A-Z]{3,5}\\d+)\\s+(${ROLE_TOKEN_SRC})(?:\\s+(.*))?$`, 'i')
       );
       if (combinedSymRole) {
         items.push({ x: 40, y: y + 6, str: combinedSymRole[1].toUpperCase() });
         insideJob = true;
-        const roleTok = combinedSymRole[2].toUpperCase();
+        const roleTok = cleanRawRoleToken(combinedSymRole[2]);
         const rest = (combinedSymRole[3] || '').trim();
         if (!rest) {
           items.push({ x: 40, y, str: roleTok });
@@ -863,13 +891,17 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
 
       // Case 2: Standard Road schedule line (with optional leading Symbol or Role, with or without HOS parens)
       const roadInline = line.match(
-        /^(?:([A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+|CO|AC|TC|COND)\s+)?(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)(?:\s*(\([0-9A-Za-z]+\))|\s+(1|2|2R1))\s+(.+)$/i
+        new RegExp(
+          `^(?:([A-Z]{2}-\\d{2,3}|O[A-Z]{3,5}\\d+|${ROLE_TOKEN_SRC})\\s+)?(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+(.+?)(?:\\s*(\\([0-9A-Za-z]+\\))|\\s+(1|2|2R1))\\s+(.+)$`,
+          'i'
+        )
       );
       if (roadInline && !isYardOrExtra) {
         if (roadInline[1]) {
           const lead = roadInline[1].trim().toUpperCase();
-          items.push({ x: 40, y, str: lead });
-          if (CREW_ROAD_SYM_RE.test(lead) || CREW_EXTRA_SYM_RE.test(lead)) insideJob = true;
+          const isSym = CREW_ROAD_SYM_RE.test(lead) || CREW_EXTRA_SYM_RE.test(lead);
+          items.push({ x: 40, y, str: isSym ? lead : cleanRawRoleToken(lead) });
+          if (isSym) insideJob = true;
         }
         const cleaned = extractLeadingHosFromAssignment(roadInline[6], roadInline[4] || roadInline[5] || '');
         items.push({ x: 120, y, str: roadInline[2].trim() });
@@ -882,15 +914,16 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
       // Case 3: Yard / Extra / HOS-less schedule line: "[SYM/ROLE] 06:00 AM MON-FRI REPORT TO YDMSTR"
       const yardOrExtraInline = line.match(
         new RegExp(
-          `^(?:([A-Z]{2}-\\d{2,3}|O[A-Z]{3,5}\\d+|CO|AC|TC|COND)\\s+)?(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+((?:MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY|M-F)\\.?(?:[\\s,/-]+(?:&\\s*)?(?:MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY|M-F)\\.?)*|${HOLIDAY_EXPR_SRC})(?:\\s+(.*))?$`,
+          `^(?:([A-Z]{2}-\\d{2,3}|O[A-Z]{3,5}\\d+|${ROLE_TOKEN_SRC})\\s+)?(\\d{1,2}\\s*:\\s*\\d{2}\\s*[AP]\\.?M\\.?)\\s+((?:MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY|M-F)\\.?(?:[\\s,/-]+(?:&\\s*)?(?:MON|MONDAY|TUE|TUES|TUESDAY|WED|WEDNESDAY|THU|THUR|THURS|THURSDAY|FRI|FRIDAY|SAT|SATURDAY|SUN|SUNDAY|M-F)\\.?)*|${HOLIDAY_EXPR_SRC})(?:\\s+(.*))?$`,
           'i'
         )
       );
       if (yardOrExtraInline) {
         if (yardOrExtraInline[1]) {
           const lead = yardOrExtraInline[1].trim().toUpperCase();
-          items.push({ x: 40, y, str: lead });
-          if (CREW_ROAD_SYM_RE.test(lead) || CREW_EXTRA_SYM_RE.test(lead)) insideJob = true;
+          const isSym = CREW_ROAD_SYM_RE.test(lead) || CREW_EXTRA_SYM_RE.test(lead);
+          items.push({ x: 40, y, str: isSym ? lead : cleanRawRoleToken(lead) });
+          if (isSym) insideJob = true;
         }
         items.push({ x: 120, y, str: yardOrExtraInline[2].trim() });
         items.push({ x: 180, y, str: yardOrExtraInline[3].trim() });
@@ -903,9 +936,17 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
       }
 
       // Case 4: RELIEF DAYS line (with optional leading Role e.g. "AC RELIEF DAYS SAT SUN")
-      const reliefInline = line.match(/^(?:(CO|AC|TC|COND)\s+)?RELIEF DAYS[:\s]+(.+)$/i);
+      const reliefInline = line.match(
+        new RegExp(`^(?:(${ROLE_TOKEN_SRC})\\s+)?RELIEF DAYS[:\\s]+(.+)$`, 'i')
+      );
       if (reliefInline) {
-        if (reliefInline[1]) items.push({ x: 40, y, str: reliefInline[1].toUpperCase() });
+        if (reliefInline[1]) {
+          items.push({
+            x: 40,
+            y,
+            str: cleanRawRoleToken(reliefInline[1]),
+          });
+        }
         items.push({ x: 180, y, str: 'RELIEF DAYS' });
         items.push({ x: 340, y, str: reliefInline[2].trim() });
         return;
@@ -919,7 +960,19 @@ function wordPagesToCrewBoardPdfPages(pages: WordPage[]): PdfPageInput[] {
         return;
       }
       if (CREW_ROLE_RE.test(upperLine)) {
-        items.push({ x: 40, y, str: upperLine });
+        items.push({ x: 40, y, str: cleanRawRoleToken(upperLine) });
+        return;
+      }
+      const roleWithTrailMatch = line.match(
+        new RegExp(`^(${ROLE_TOKEN_SRC})\\s+(.+)$`, 'i')
+      );
+      if (
+        roleWithTrailMatch &&
+        insideJob &&
+        roleWithTrailMatch[1] === roleWithTrailMatch[1].toUpperCase()
+      ) {
+        items.push({ x: 40, y, str: cleanRawRoleToken(roleWithTrailMatch[1]) });
+        items.push({ x: 340, y, str: roleWithTrailMatch[2].trim() });
         return;
       }
 

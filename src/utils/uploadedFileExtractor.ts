@@ -140,14 +140,11 @@ export async function extractUploadedBulletinFile(
   const fallbackNum = parsedABT ? null : extractBulletinNumber(file.name);
   const expiresDateIso = extractBulletinExpirationIso(file.name) || '';
 
-  const divUpper = (result.division || '').toUpperCase();
-  const fileUpper = file.name.toUpperCase();
-  const divisionHint: DivisionId | null =
-    divUpper.includes('NEWARK') || /\b(NWK|NEWARK)\b/.test(fileUpper)
-      ? 'newark'
-      : divUpper.includes('HOBOKEN') || /\b(HOB|HOBOKEN)\b/.test(fileUpper)
-        ? 'hoboken'
-        : null;
+  const divisionHint = detectCrewBoardDivision({
+    parsedDivision: result.division,
+    jobs: result.jobs,
+    fileName: file.name,
+  });
 
   const jobEffectiveDate =
     effectiveDate || (effectiveIsoDate ? isoDateToUs(effectiveIsoDate) : '');

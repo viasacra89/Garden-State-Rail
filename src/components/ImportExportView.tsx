@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
   FileUp,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import {
@@ -10,10 +11,17 @@ import {
   CrewJob,
   DIVISIONS,
   DivisionId,
+  InactiveBulletinEntry,
+  InactiveBulletinReason,
+  InactiveCrewBoardEntry,
+  InactiveTimetableEntry,
+  ScheduledCrewBoardEntry,
+  ScheduledTimetableEntry,
   TimetableDataset,
 } from '../types/schedule';
 import {
   CrewBoardSourceState,
+  ImportCrewBoardResult,
   MAX_BULLETINS,
   MAX_CREWBOARD_FILES_PER_DIVISION,
   MergeBulletinOutcome,
@@ -22,6 +30,7 @@ import {
   isSameBulletinWeek,
 } from '../hooks/useCrewBoardStore';
 import {
+  ImportTimetableResult,
   MAX_TIMETABLE_FILES_PER_DIVISION,
   TimetableSourceState,
 } from '../hooks/useTimetableStore';
@@ -37,6 +46,7 @@ import {
 import {
   ROSTER_RAW_ENTRY_ID,
   saveRawSourceFile,
+  snapshotUploadFile,
 } from '../utils/rawFileStorage';
 import {
   extractBulletinNumber,
@@ -46,7 +56,12 @@ import {
   resolveBulletinEffectiveFromFilename,
   validateBulletinFilename,
 } from '../utils/bulletinNumber';
-import { isoDateToUs } from '../utils/effectiveDate';
+import {
+  effectiveDateToIso,
+  isoDateToUs,
+  resolveEffectiveDate,
+} from '../utils/effectiveDate';
+import { VersionReloadProgress, VersionReloadResult } from '../utils/versionReload';
 
 const ACCEPTED_FILE_TYPES =
   '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -79,8 +94,13 @@ function formatOversizedFilesMessage(oversized: File[]): string {
 
 interface ImportExportViewProps {
   sources: Record<DivisionId, CrewBoardSourceState>;
+  scheduledCrewBoards: Record<DivisionId, ScheduledCrewBoardEntry[]>;
+  inactiveCrewBoards: Record<DivisionId, InactiveCrewBoardEntry[]>;
   timetableSources: Record<DivisionId, TimetableSourceState>;
+  scheduledTimetables: Record<DivisionId, ScheduledTimetableEntry[]>;
+  inactiveTimetables: Record<DivisionId, InactiveTimetableEntry[]>;
   bulletins: CrewBulletinEntry[];
+  inactiveBulletins: InactiveBulletinEntry[];
   roster: RosterDocument | null;
   todayIso: string;
   onImportSourceJobs: (
@@ -89,39 +109,66 @@ interface ImportExportViewProps {
     mode: 'merge' | 'replace',
     newMeta?: Partial<CrewBoardMeta>,
     options?: { replaceFileId?: string; fileId?: string }
-  ) => string;
+  ) => ImportCrewBoardResult;
   onImportTimetable: (
     incoming: TimetableDataset,
     mode: 'merge' | 'replace',
     division?: DivisionId,
     options?: { effectiveDate?: string; replaceFileId?: string; fileId?: string }
-  ) => string;
+  ) => ImportTimetableResult;
   onMergeBulletin: (
     entry: Omit<CrewBulletinEntry, 'id' | 'uploadedAt'>,
     options?: { replaceBulletinId?: string }
-  ) => { outcome: MergeBulletinOutcome; bulletinId?: string };
+  ) => {
+    outcome: MergeBulletinOutcome;
+    bulletinId?: string;
+    inactiveEntry?: InactiveBulletinEntry;
+  };
   onRemoveBulletin: (bulletinId: string) => void;
+  onMarkBulletinFilenameIfInactive: (fileName: string) => InactiveBulletinEntry | null;
+  onRemoveInactiveBulletin: (bulletinId: string) => void;
   onRemoveSourceFile: (source: DivisionId, fileId: string) => void;
+  onRemoveScheduledSourceFile: (source: DivisionId, fileId: string) => void;
+  onRemoveInactiveSourceFile: (source: DivisionId, fileId: string) => void;
   onRemoveTimetableFile: (source: DivisionId, fileId: string) => void;
+  onRemoveScheduledTimetableFile: (source: DivisionId, fileId: string) => void;
+  onRemoveInactiveTimetableFile: (source: DivisionId, fileId: string) => void;
   onSaveRoster: (payload: SaveRosterPayload) => void;
   onRemoveRoster: () => void;
+  onReloadAllUploads: (
+    onProgress?: (progress: VersionReloadProgress) => void
+  ) => Promise<VersionReloadResult | null>;
+  isReloadingAllUploads?: boolean;
   onClearAllUploads: () => void;
 }
 
 export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   sources,
+  scheduledCrewBoards,
+  inactiveCrewBoards,
   timetableSources,
+  scheduledTimetables,
+  inactiveTimetables,
   bulletins,
+  inactiveBulletins,
   roster,
   todayIso,
   onImportSourceJobs,
   onImportTimetable,
   onMergeBulletin,
   onRemoveBulletin,
+  onMarkBulletinFilenameIfInactive,
+  onRemoveInactiveBulletin,
   onRemoveSourceFile,
+  onRemoveScheduledSourceFile,
+  onRemoveInactiveSourceFile,
   onRemoveTimetableFile,
+  onRemoveScheduledTimetableFile,
+  onRemoveInactiveTimetableFile,
   onSaveRoster,
   onRemoveRoster,
+  onReloadAllUploads,
+  isReloadingAllUploads = false,
   onClearAllUploads,
 }) => {
   const hobokenPdfInputRef = useRef<HTMLInputElement>(null);
@@ -141,6 +188,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [isReloadingLocal, setIsReloadingLocal] = useState(false);
+  const [reloadProgress, setReloadProgress] = useState<VersionReloadProgress | null>(null);
   const clearEpochRef = useRef(0);
 
   const resetFileInput = (ref: React.RefObject<HTMLInputElement | null>) => {
@@ -161,16 +210,92 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   const totalLoadedCount =
     sources.hoboken.files.length +
     sources.newark.files.length +
+    scheduledCrewBoards.hoboken.length +
+    scheduledCrewBoards.newark.length +
     timetableSources.hoboken.files.length +
     timetableSources.newark.files.length +
+    scheduledTimetables.hoboken.length +
+    scheduledTimetables.newark.length +
     bulletins.length +
     (roster ? 1 : 0);
 
+  const totalStoredFilesCount =
+    totalLoadedCount +
+    inactiveCrewBoards.hoboken.length +
+    inactiveCrewBoards.newark.length +
+    inactiveTimetables.hoboken.length +
+    inactiveTimetables.newark.length +
+    inactiveBulletins.length;
+
   React.useEffect(() => {
-    if (totalLoadedCount === 0 && confirmDeleteKey) {
+    if (totalStoredFilesCount === 0 && confirmDeleteKey) {
       setConfirmDeleteKey(null);
     }
-  }, [totalLoadedCount, confirmDeleteKey]);
+  }, [totalStoredFilesCount, confirmDeleteKey]);
+
+  const isReloading = isReloadingLocal || isReloadingAllUploads;
+  const isAnyFileOpBusy =
+    parsingSource !== null ||
+    parsingTimetableSource !== null ||
+    parsingBulletin ||
+    parsingRoster ||
+    isReloading;
+
+  const handleReloadAllFiles = async () => {
+    if (isAnyFileOpBusy || totalLoadedCount === 0) return;
+    const reloadEpoch = clearEpochRef.current;
+    setConfirmDeleteKey(null);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsReloadingLocal(true);
+    setReloadProgress(null);
+
+    try {
+      const result = await onReloadAllUploads((progress) => {
+        if (clearEpochRef.current === reloadEpoch) {
+          setReloadProgress(progress);
+        }
+      });
+      if (clearEpochRef.current !== reloadEpoch || !result || result.aborted) return;
+
+      if (result.reloadedCount > 0 && result.failedCount === 0) {
+        setStatusMessage(
+          `Reloaded all ${result.reloadedCount} uploaded ${
+            result.reloadedCount === 1 ? 'file' : 'files'
+          } from local storage.`
+        );
+      } else if (result.reloadedCount > 0 && result.failedCount > 0) {
+        setStatusMessage(
+          `Reloaded ${result.reloadedCount} uploaded ${
+            result.reloadedCount === 1 ? 'file' : 'files'
+          } from local storage.`
+        );
+        setErrorMessage(
+          `${result.failedCount} uploaded ${
+            result.failedCount === 1 ? 'file could' : 'files could'
+          } not be reloaded.`
+        );
+      } else if (result.failedCount > 0) {
+        setErrorMessage(
+          `Failed to reload ${result.failedCount} uploaded ${
+            result.failedCount === 1 ? 'file' : 'files'
+          }.`
+        );
+      } else {
+        setStatusMessage('Reprocessed all loaded schedule data.');
+      }
+    } catch (err) {
+      if (clearEpochRef.current !== reloadEpoch) return;
+      setErrorMessage(
+        err instanceof Error
+          ? `Failed to reload uploaded files: ${err.message}`
+          : 'Failed to reload uploaded files.'
+      );
+    } finally {
+      setIsReloadingLocal(false);
+      setReloadProgress(null);
+    }
+  };
 
   const formatBulletinActionSummary = (jobs: CrewJob[]) => {
     const changes = jobs.filter((j) => j.bulletinAction === 'ASSIGNMENT_CHANGE').length;
@@ -282,24 +407,53 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setPdfProgress({ cur: 0, total: 1 });
 
     try {
+      const snapshotBatch = await Promise.all(
+        validFiles.map((f) => snapshotUploadFile(f))
+      );
+      if (clearEpochRef.current !== uploadEpoch) return;
+
       const parsedItems: Array<{
         parsed: NonNullable<Awaited<ReturnType<typeof parseSingleBulletinFile>>>;
         file: File;
+        bytes: ArrayBuffer;
       }> = [];
       let emptyCount = 0;
+      let inactiveCount = 0;
+      let singleInactiveInfo: {
+        label: string;
+        effectiveDisplay: string;
+        reason: InactiveBulletinReason;
+      } | null = null;
 
-      for (let i = 0; i < validFiles.length; i++) {
-        const f = validFiles[i];
+      for (let i = 0; i < snapshotBatch.length; i++) {
+        const { file: f, bytes } = snapshotBatch[i];
         setBulletinBatchLabel(
-          validFiles.length > 1 ? `file ${i + 1} of ${validFiles.length}` : null
+          snapshotBatch.length > 1 ? `file ${i + 1} of ${snapshotBatch.length}` : null
         );
         const parsed = await parseSingleBulletinFile(f);
         if (clearEpochRef.current !== uploadEpoch) return;
         if (!parsed) {
-          emptyCount += 1;
+          const markedInactive = onMarkBulletinFilenameIfInactive(f.name);
+          if (markedInactive) {
+            inactiveCount += 1;
+            if (validFiles.length === 1) {
+              singleInactiveInfo = {
+                label: formatBulletinLabel(
+                  markedInactive.bulletinNumber,
+                  markedInactive.sourceFile,
+                  markedInactive.bulletinCode,
+                  markedInactive.isRevised
+                ),
+                effectiveDisplay: markedInactive.effectiveDate,
+                reason: markedInactive.reason,
+              };
+            }
+          } else {
+            emptyCount += 1;
+          }
           continue;
         }
-        parsedItems.push({ parsed, file: f });
+        parsedItems.push({ parsed, file: f, bytes });
       }
       if (clearEpochRef.current !== uploadEpoch) return;
 
@@ -325,7 +479,6 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       );
 
       let mergedCount = 0;
-      let expiredCount = 0;
       let supersededCount = 0;
       const mergedLabels: string[] = [];
       let singleMergedSummary: {
@@ -334,10 +487,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         inEffectNow: boolean;
         effectiveDisplay: string;
       } | null = null;
-      let singleExpiredLabel: string | null = null;
       let singleSupersededLabel: string | null = null;
 
-      for (const { parsed, file } of parsedItems) {
+      for (const { parsed, file, bytes } of parsedItems) {
         const label = formatBulletinLabel(
           parsed.bulletinNumber,
           parsed.sourceFile,
@@ -383,8 +535,18 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           : onMergeBulletin(payload);
 
         if (mergeResult.outcome === 'expired') {
-          expiredCount += 1;
-          if (validFiles.length === 1) singleExpiredLabel = label;
+          inactiveCount += 1;
+          if (validFiles.length === 1) {
+            const cleanEff =
+              resolveBulletinEffectiveFromFilename(parsed.sourceFile).effectiveDate ||
+              (parsed.effectiveIsoDate ? isoDateToUs(parsed.effectiveIsoDate) : '') ||
+              parsed.effectiveDate;
+            singleInactiveInfo = {
+              label,
+              effectiveDisplay: cleanEff,
+              reason: mergeResult.inactiveEntry?.reason || 'before_active_crew_board',
+            };
+          }
         } else if (mergeResult.outcome === 'superseded') {
           supersededCount += 1;
           if (validFiles.length === 1) singleSupersededLabel = label;
@@ -394,6 +556,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               category: 'bulletin',
               entryId: mergeResult.bulletinId,
               file,
+              bytes,
             });
           }
           mergedCount += 1;
@@ -439,15 +602,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               .filter(Boolean)
               .join(' ')
           );
-        } else if (singleExpiredLabel) {
-          setErrorMessage(
-            [
-              initialRejectionMsg,
-              `${singleExpiredLabel} was not added because its effective date is no longer in effect.`,
-            ]
-              .filter(Boolean)
-              .join(' ')
-          );
+        } else if (singleInactiveInfo) {
+          const effSuffix = singleInactiveInfo.effectiveDisplay
+            ? ` (Effective ${singleInactiveInfo.effectiveDisplay})`
+            : '';
+          const inactiveDetail =
+            singleInactiveInfo.reason === 'expired'
+              ? `${singleInactiveInfo.label}${effSuffix} was marked Inactive because its expiration date has passed, and was not loaded into the database.`
+              : `${singleInactiveInfo.label}${effSuffix} was marked Inactive because its effective date is less than the Active Crew Board date, and was not loaded into the database.`;
+          setErrorMessage([initialRejectionMsg, inactiveDetail].filter(Boolean).join(' '));
         } else {
           setErrorMessage(
             [
@@ -478,11 +641,10 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           `${supersededCount} non-revised ${supersededCount === 1 ? 'bulletin was' : 'bulletins were'} superseded by a Revised Bulletin for the same week.`
         );
       }
-      if (expiredCount > 0) {
-        parts.push(
-          `${expiredCount} ${expiredCount === 1 ? 'bulletin was' : 'bulletins were'} removed because the effective date is no longer in effect.`
-        );
-      }
+      const inactiveNotice =
+        inactiveCount > 0
+          ? `${inactiveCount} ${inactiveCount === 1 ? 'bulletin was' : 'bulletins were'} marked Inactive (effective date less than the Active Crew Board date) and not loaded into the database.`
+          : null;
       if (emptyCount > 0) {
         parts.push(
           `${emptyCount} ${emptyCount === 1 ? 'file had' : 'files had'} no Assignment Change, New Assignment, or Abolished entries.`
@@ -490,14 +652,14 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       }
       if (mergedCount > 0) {
         setStatusMessage(parts.join(' '));
-        if (initialRejectionMsg) {
-          setErrorMessage(initialRejectionMsg);
+        const warningMsg = [initialRejectionMsg, inactiveNotice].filter(Boolean).join(' ');
+        if (warningMsg) {
+          setErrorMessage(warningMsg);
         }
       } else {
         setErrorMessage(
-          [initialRejectionMsg, parts.join(' ') || 'No valid bulletins were added.']
-            .filter(Boolean)
-            .join(' ')
+          [initialRejectionMsg, ...parts, inactiveNotice].filter(Boolean).join(' ') ||
+            'No valid bulletins were added.'
         );
       }
     } catch (err) {
@@ -517,7 +679,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     source: DivisionId,
     fileList: FileList | File[]
   ) => {
-    const files = Array.from(fileList).slice(0, MAX_CREWBOARD_FILES_PER_DIVISION);
+    const files = Array.from(fileList);
     if (files.length === 0) return;
 
     const uploadEpoch = clearEpochRef.current;
@@ -546,11 +708,25 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setParsingSource(source);
     setPdfProgress({ cur: 0, total: 1 });
     try {
-      const savedSummaries: string[] = [];
+      const activeSummaries: string[] = [];
+      const scheduledSummaries: string[] = [];
+      const inactiveMessages: string[] = [];
       const rejectedMessages: string[] = [];
       let emptyCount = 0;
 
-      for (const file of validFiles) {
+      const snapshotBatch = await Promise.all(
+        validFiles.map((f) => snapshotUploadFile(f))
+      );
+      if (clearEpochRef.current !== uploadEpoch) return;
+
+      const extractedBatch: Array<{
+        file: File;
+        bytes: ArrayBuffer;
+        result: Awaited<ReturnType<typeof extractUploadedCrewBoardFile>>;
+        effIso: string | null;
+      }> = [];
+
+      for (const { file, bytes } of snapshotBatch) {
         const result = await extractUploadedCrewBoardFile(file, (cur, total) => {
           setPdfProgress({ cur, total });
         });
@@ -573,35 +749,94 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           continue;
         }
 
+        const resolvedEff = result.effectiveDate
+          ? resolveEffectiveDate('', result.effectiveDate) || result.effectiveDate
+          : resolveEffectiveDate(file.name, '');
+        const effIso = effectiveDateToIso(resolvedEff);
+        extractedBatch.push({ file, bytes, result, effIso });
+      }
+
+      // Process newest <= today first so older files in the same batch are immediately marked Inactive,
+      // followed by undated and ascending future Scheduled files.
+      extractedBatch.sort((a, b) => {
+        const aFuture = Boolean(a.effIso && a.effIso > todayIso);
+        const bFuture = Boolean(b.effIso && b.effIso > todayIso);
+        if (aFuture !== bFuture) return aFuture ? 1 : -1;
+        if (aFuture && bFuture) {
+          return (a.effIso || '').localeCompare(b.effIso || '');
+        }
+        if (a.effIso && !b.effIso) return -1;
+        if (!a.effIso && b.effIso) return 1;
+        return (b.effIso || '').localeCompare(a.effIso || '');
+      });
+
+      for (const { file, bytes, result } of extractedBatch) {
         const effectiveDisplay = result.effectiveDate;
-        const entryId = onImportSourceJobs(source, result.jobs, 'merge', {
+        const importRes = onImportSourceJobs(source, result.jobs, 'merge', {
           effectiveDate: effectiveDisplay,
           division: DIVISIONS[source].label,
           sourceFile: file.name,
           totalPages: result.totalPages || 0,
         });
-        if (clearEpochRef.current === uploadEpoch && entryId) {
+
+        if (importRes.outcome === 'inactive') {
+          const effSuffix = importRes.effectiveDate
+            ? ` (Effective ${importRes.effectiveDate})`
+            : '';
+          const activeNote = importRes.supersedingEffectiveDate
+            ? ` (Active ${importRes.supersedingEffectiveDate})`
+            : '';
+          inactiveMessages.push(
+            `"${file.name}"${effSuffix} was marked Inactive because its effective date is less than the Active ${DIVISIONS[source].shortLabel} Crew Board${activeNote}, and was not loaded into the database or schedule pool.`
+          );
+          continue;
+        }
+
+        if (clearEpochRef.current === uploadEpoch && importRes.id) {
           await saveRawSourceFile({
-            category: 'crewboard',
+            category: importRes.outcome === 'scheduled' ? 'scheduled_crewboard' : 'crewboard',
             division: source,
-            entryId,
+            entryId: importRes.id,
             file,
+            bytes,
           });
         }
 
-        savedSummaries.push(
-          `${result.jobs.length} ${DIVISIONS[source].shortLabel} Crew Board jobs${
-            effectiveDisplay ? ` (Effective ${effectiveDisplay})` : ''
-          } from ${file.name}`
+        const desc = `${result.jobs.length} ${DIVISIONS[source].shortLabel} Crew Board jobs${
+          effectiveDisplay ? ` (Effective ${effectiveDisplay})` : ''
+        } from ${file.name}`;
+        if (importRes.outcome === 'scheduled') {
+          scheduledSummaries.push(desc);
+        } else {
+          activeSummaries.push(desc);
+        }
+      }
+
+      const statusParts: string[] = [];
+      if (activeSummaries.length > 0) {
+        statusParts.push(`Loaded ${activeSummaries.join('; ')}.`);
+      }
+      if (scheduledSummaries.length > 0) {
+        statusParts.push(
+          `Scheduled ${scheduledSummaries.join('; ')} (not loaded into database until its effective date).`
         );
       }
-
-      if (savedSummaries.length > 0) {
-        setStatusMessage(`Loaded ${savedSummaries.join('; ')}.`);
+      if (statusParts.length > 0) {
+        setStatusMessage(statusParts.join(' '));
       }
 
-      const errorParts = [oversizedMsg, ...rejectedMessages].filter(Boolean) as string[];
-      if (savedSummaries.length === 0 && rejectedMessages.length === 0 && emptyCount > 0) {
+      const errorParts = [
+        oversizedMsg,
+        ...rejectedMessages,
+        ...inactiveMessages,
+      ].filter(Boolean) as string[];
+      if (
+        activeSummaries.length === 0 &&
+        scheduledSummaries.length === 0 &&
+        inactiveMessages.length === 0 &&
+        rejectedMessages.length === 0 &&
+        emptyCount > 0
+      ) {
         errorParts.push(
           'No crewboard job entries were recognized in that file. Verify it uses the standard Trainmen Crew Board format.'
         );
@@ -623,7 +858,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     source: DivisionId,
     fileList: FileList | File[]
   ) => {
-    const files = Array.from(fileList).slice(0, MAX_TIMETABLE_FILES_PER_DIVISION);
+    const files = Array.from(fileList);
     if (files.length === 0) return;
 
     const uploadEpoch = clearEpochRef.current;
@@ -652,16 +887,30 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setParsingTimetableSource(source);
     setPdfProgress({ cur: 0, total: 1 });
     try {
-      const savedSummaries: string[] = [];
+      const activeSummaries: string[] = [];
+      const scheduledSummaries: string[] = [];
+      const inactiveMessages: string[] = [];
       const rejectedMessages: string[] = [];
       let emptyCount = 0;
 
-      for (const file of validFiles) {
+      const snapshotBatch = await Promise.all(
+        validFiles.map((f) => snapshotUploadFile(f))
+      );
+      if (clearEpochRef.current !== uploadEpoch) return;
+
+      const extractedBatch: Array<{
+        file: File;
+        bytes: ArrayBuffer;
+        extracted: Awaited<ReturnType<typeof extractUploadedTimetableFile>>;
+        effIso: string | null;
+      }> = [];
+
+      for (const { file, bytes } of snapshotBatch) {
         const extracted = await extractUploadedTimetableFile(file, (cur, total) => {
           setPdfProgress({ cur, total });
         });
         if (clearEpochRef.current !== uploadEpoch) return;
-        const { dataset, effectiveDisplay, detectedDivision } = extracted;
+        const { dataset, detectedDivision } = extracted;
         if (dataset.trains.length === 0 && dataset.yardMoves.length === 0) {
           emptyCount += 1;
           continue;
@@ -680,31 +929,89 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           continue;
         }
 
-        const entryId = onImportTimetable(dataset, 'merge', source, {
+        const resolvedEff = extracted.effectiveDisplay
+          ? resolveEffectiveDate('', extracted.effectiveDisplay) || extracted.effectiveDisplay
+          : resolveEffectiveDate(file.name, '');
+        const effIso = effectiveDateToIso(resolvedEff);
+        extractedBatch.push({ file, bytes, extracted, effIso });
+      }
+
+      extractedBatch.sort((a, b) => {
+        const aFuture = Boolean(a.effIso && a.effIso > todayIso);
+        const bFuture = Boolean(b.effIso && b.effIso > todayIso);
+        if (aFuture !== bFuture) return aFuture ? 1 : -1;
+        if (aFuture && bFuture) {
+          return (a.effIso || '').localeCompare(b.effIso || '');
+        }
+        if (a.effIso && !b.effIso) return -1;
+        if (!a.effIso && b.effIso) return 1;
+        return (b.effIso || '').localeCompare(a.effIso || '');
+      });
+
+      for (const { file, bytes, extracted } of extractedBatch) {
+        const { dataset, effectiveDisplay } = extracted;
+        const importRes = onImportTimetable(dataset, 'merge', source, {
           effectiveDate: effectiveDisplay,
         });
-        if (clearEpochRef.current === uploadEpoch && entryId) {
+
+        if (importRes.outcome === 'inactive') {
+          const effSuffix = importRes.effectiveDate
+            ? ` (Effective ${importRes.effectiveDate})`
+            : '';
+          const activeNote = importRes.supersedingEffectiveDate
+            ? ` (Active ${importRes.supersedingEffectiveDate})`
+            : '';
+          inactiveMessages.push(
+            `"${file.name}"${effSuffix} was marked Inactive because its effective date is less than the Active ${DIVISIONS[source].shortLabel} Employee Schedule${activeNote}, and was not loaded into the database or schedule pool.`
+          );
+          continue;
+        }
+
+        if (clearEpochRef.current === uploadEpoch && importRes.id) {
           await saveRawSourceFile({
-            category: 'timetable',
+            category: importRes.outcome === 'scheduled' ? 'scheduled_timetable' : 'timetable',
             division: source,
-            entryId,
+            entryId: importRes.id,
             file,
+            bytes,
           });
         }
 
-        savedSummaries.push(
-          `${dataset.trains.length} ${DIVISIONS[source].shortLabel} trains and ${dataset.yardMoves.length} yard/fuel moves${
-            effectiveDisplay ? ` (Effective ${effectiveDisplay})` : ''
-          } from ${file.name}`
+        const desc = `${dataset.trains.length} ${DIVISIONS[source].shortLabel} trains and ${dataset.yardMoves.length} yard/fuel moves${
+          effectiveDisplay ? ` (Effective ${effectiveDisplay})` : ''
+        } from ${file.name}`;
+        if (importRes.outcome === 'scheduled') {
+          scheduledSummaries.push(desc);
+        } else {
+          activeSummaries.push(desc);
+        }
+      }
+
+      const statusParts: string[] = [];
+      if (activeSummaries.length > 0) {
+        statusParts.push(`Loaded ${activeSummaries.join('; ')}.`);
+      }
+      if (scheduledSummaries.length > 0) {
+        statusParts.push(
+          `Scheduled ${scheduledSummaries.join('; ')} (not loaded into database until its effective date).`
         );
       }
-
-      if (savedSummaries.length > 0) {
-        setStatusMessage(`Loaded ${savedSummaries.join('; ')}.`);
+      if (statusParts.length > 0) {
+        setStatusMessage(statusParts.join(' '));
       }
 
-      const errorParts = [oversizedMsg, ...rejectedMessages].filter(Boolean) as string[];
-      if (savedSummaries.length === 0 && rejectedMessages.length === 0 && emptyCount > 0) {
+      const errorParts = [
+        oversizedMsg,
+        ...rejectedMessages,
+        ...inactiveMessages,
+      ].filter(Boolean) as string[];
+      if (
+        activeSummaries.length === 0 &&
+        scheduledSummaries.length === 0 &&
+        inactiveMessages.length === 0 &&
+        rejectedMessages.length === 0 &&
+        emptyCount > 0
+      ) {
         errorParts.push(
           'No train schedules were recognized in that file. Verify it uses the NJ TRANSIT Employee Schedule timetable layout.'
         );
@@ -762,7 +1069,9 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     setParsingRoster(true);
     setPdfProgress({ cur: 0, total: 1 });
     try {
-      const result = await extractUploadedRosterFile(file, (cur, total) => {
+      const { file: snapshotFile, bytes } = await snapshotUploadFile(file);
+      if (clearEpochRef.current !== uploadEpoch) return;
+      const result = await extractUploadedRosterFile(snapshotFile, (cur, total) => {
         setPdfProgress({ cur, total });
       });
 
@@ -770,13 +1079,13 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
 
       if (result.entries.length === 0) {
         setErrorMessage(
-          `No roster entries (Rank, Name, Employee Number) were recognized in "${file.name}". Verify it uses a standard seniority roster layout.`
+          `No roster entries (Rank, Name, Employee Number) were recognized in "${snapshotFile.name}". Verify it uses a standard seniority roster layout.`
         );
         return;
       }
 
       onSaveRoster({
-        sourceFile: file.name,
+        sourceFile: snapshotFile.name,
         title: result.title,
         totalPages: result.totalPages,
         entries: result.entries,
@@ -785,7 +1094,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         await saveRawSourceFile({
           category: 'roster',
           entryId: ROSTER_RAW_ENTRY_ID,
-          file,
+          file: snapshotFile,
+          bytes,
         });
       }
 
@@ -805,17 +1115,16 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   };
 
   const renderStatusBadge = (
-    effectiveIsoDate: string | null,
-    isActiveFile: boolean
+    status: 'active' | 'scheduled' | 'inactive'
   ) => {
-    if (effectiveIsoDate && effectiveIsoDate > todayIso) {
+    if (status === 'scheduled') {
       return (
         <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
           Scheduled
         </span>
       );
     }
-    if (isActiveFile) {
+    if (status === 'active') {
       return (
         <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
           Active
@@ -824,7 +1133,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     }
     return (
       <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-        Previous
+        Inactive
       </span>
     );
   };
@@ -835,8 +1144,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   ) => {
     const label = DIVISIONS[source].shortLabel;
     const src = sources[source];
+    const scheduledList = scheduledCrewBoards[source];
+    const inactiveList = inactiveCrewBoards[source];
     const isParsing = parsingSource === source;
     const fileCount = src.files.length;
+    const hasListRows =
+      src.files.length > 0 || scheduledList.length > 0 || inactiveList.length > 0;
 
     return (
       <div className="flex flex-col gap-3">
@@ -873,7 +1186,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {isParsing
               ? `Reading section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-              : `${fileCount} of ${MAX_CREWBOARD_FILES_PER_DIVISION} files loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+              : `${fileCount} of ${MAX_CREWBOARD_FILES_PER_DIVISION} active file loaded${scheduledList.length > 0 ? ` · ${scheduledList.length} scheduled` : ''}${inactiveList.length > 0 ? ` · ${inactiveList.length} inactive` : ''} · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
           </p>
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -888,16 +1201,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               {isParsing
                 ? 'Extracting...'
                 : fileCount >= MAX_CREWBOARD_FILES_PER_DIVISION
-                  ? `Replace ${label} File`
+                  ? `Add / Replace ${label} File`
                   : `Add ${label} File`}
             </button>
           </div>
         </div>
 
-        {src.files.length > 0 && (
+        {hasListRows && (
           <div className="divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
             {src.files.map((entry) => {
-              const isActive = entry.id === src.activeFileId;
               const deleteKey = `crewboard-${source}-${entry.id}`;
               const isConfirming = confirmDeleteKey === deleteKey;
 
@@ -913,7 +1225,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                           ? `Effective ${entry.effectiveDate}`
                           : 'No Effective Date'}
                       </span>
-                      {renderStatusBadge(entry.effectiveIsoDate, isActive)}
+                      {renderStatusBadge('active')}
                       <span className="text-xs text-slate-500 dark:text-slate-400">
                         {entry.jobs.length} {entry.jobs.length === 1 ? 'job' : 'jobs'}
                       </span>
@@ -964,6 +1276,146 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                 </div>
               );
             })}
+
+            {scheduledList.map((entry) => {
+              const deleteKey = `scheduled-crewboard-${source}-${entry.id}`;
+              const isConfirming = confirmDeleteKey === deleteKey;
+
+              return (
+                <div
+                  key={`scheduled_${entry.id}`}
+                  className="flex flex-col gap-2 bg-amber-50/40 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-amber-950/15"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                        {entry.effectiveDate
+                          ? `Effective ${entry.effectiveDate}`
+                          : 'Scheduled'}
+                      </span>
+                      {renderStatusBadge('scheduled')}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Not loaded into database yet · {entry.jobCount}{' '}
+                        {entry.jobCount === 1 ? 'job' : 'jobs'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {entry.sourceFile}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0">
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        disabled={parsingSource !== null}
+                        onClick={() => setConfirmDeleteKey(deleteKey)}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveScheduledSourceFile(source, entry.id);
+                            resetFileInput(inputRef);
+                            setConfirmDeleteKey(null);
+                            setErrorMessage(null);
+                            setStatusMessage(
+                              `Removed Scheduled ${label} Crew Board (${entry.effectiveDate || entry.sourceFile}).`
+                            );
+                          }}
+                          className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {inactiveList.map((entry) => {
+              const deleteKey = `inactive-crewboard-${source}-${entry.id}`;
+              const isConfirming = confirmDeleteKey === deleteKey;
+
+              return (
+                <div
+                  key={`inactive_${entry.id}`}
+                  className="flex flex-col gap-2 bg-slate-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-slate-950/40"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        {entry.effectiveDate
+                          ? `Effective ${entry.effectiveDate}`
+                          : 'No Effective Date'}
+                      </span>
+                      {renderStatusBadge('inactive')}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Not loaded into database
+                        {entry.supersedingEffectiveDate
+                          ? ` · Active ${entry.supersedingEffectiveDate}`
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {entry.sourceFile}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0">
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        disabled={parsingSource !== null}
+                        onClick={() => setConfirmDeleteKey(deleteKey)}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveInactiveSourceFile(source, entry.id);
+                            resetFileInput(inputRef);
+                            setConfirmDeleteKey(null);
+                            setErrorMessage(null);
+                            setStatusMessage(
+                              `Removed Inactive ${label} Crew Board (${entry.effectiveDate || entry.sourceFile}) from Local Files.`
+                            );
+                          }}
+                          className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -976,8 +1428,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   ) => {
     const label = DIVISIONS[source].shortLabel;
     const src = timetableSources[source];
+    const scheduledList = scheduledTimetables[source];
+    const inactiveList = inactiveTimetables[source];
     const isParsing = parsingTimetableSource === source;
     const fileCount = src.files.length;
+    const hasListRows =
+      src.files.length > 0 || scheduledList.length > 0 || inactiveList.length > 0;
 
     return (
       <div className="flex flex-col gap-3">
@@ -1018,7 +1474,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {isParsing
               ? `Reading section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-              : `${fileCount} of ${MAX_TIMETABLE_FILES_PER_DIVISION} files loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+              : `${fileCount} of ${MAX_TIMETABLE_FILES_PER_DIVISION} active file loaded${scheduledList.length > 0 ? ` · ${scheduledList.length} scheduled` : ''}${inactiveList.length > 0 ? ` · ${inactiveList.length} inactive` : ''} · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
           </p>
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -1033,16 +1489,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               {isParsing
                 ? 'Extracting...'
                 : fileCount >= MAX_TIMETABLE_FILES_PER_DIVISION
-                  ? `Replace ${label} File`
+                  ? `Add / Replace ${label} File`
                   : `Add ${label} File`}
             </button>
           </div>
         </div>
 
-        {src.files.length > 0 && (
+        {hasListRows && (
           <div className="divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
             {src.files.map((entry) => {
-              const isActive = entry.id === src.activeFileId;
               const deleteKey = `timetable-${source}-${entry.id}`;
               const isConfirming = confirmDeleteKey === deleteKey;
 
@@ -1058,7 +1513,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                           ? `Effective ${entry.effectiveDate}`
                           : 'No Effective Date'}
                       </span>
-                      {renderStatusBadge(entry.effectiveIsoDate, isActive)}
+                      {renderStatusBadge('active')}
                       <span className="text-xs text-slate-500 dark:text-slate-400">
                         {entry.trains.length} {entry.trains.length === 1 ? 'train' : 'trains'}
                       </span>
@@ -1090,6 +1545,146 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                             setErrorMessage(null);
                             setStatusMessage(
                               `Removed ${label} Employee Schedule (${entry.effectiveDate || entry.sourceFile}). Formatting kept intact.`
+                            );
+                          }}
+                          className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {scheduledList.map((entry) => {
+              const deleteKey = `scheduled-timetable-${source}-${entry.id}`;
+              const isConfirming = confirmDeleteKey === deleteKey;
+
+              return (
+                <div
+                  key={`scheduled_${entry.id}`}
+                  className="flex flex-col gap-2 bg-amber-50/40 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-amber-950/15"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                        {entry.effectiveDate
+                          ? `Effective ${entry.effectiveDate}`
+                          : 'Scheduled'}
+                      </span>
+                      {renderStatusBadge('scheduled')}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Not loaded into database yet · {entry.trainCount}{' '}
+                        {entry.trainCount === 1 ? 'train' : 'trains'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {entry.sourceFile}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0">
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        disabled={parsingTimetableSource !== null}
+                        onClick={() => setConfirmDeleteKey(deleteKey)}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveScheduledTimetableFile(source, entry.id);
+                            resetFileInput(inputRef);
+                            setConfirmDeleteKey(null);
+                            setErrorMessage(null);
+                            setStatusMessage(
+                              `Removed Scheduled ${label} Employee Schedule (${entry.effectiveDate || entry.sourceFile}).`
+                            );
+                          }}
+                          className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {inactiveList.map((entry) => {
+              const deleteKey = `inactive-timetable-${source}-${entry.id}`;
+              const isConfirming = confirmDeleteKey === deleteKey;
+
+              return (
+                <div
+                  key={`inactive_${entry.id}`}
+                  className="flex flex-col gap-2 bg-slate-50/60 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-slate-950/40"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        {entry.effectiveDate
+                          ? `Effective ${entry.effectiveDate}`
+                          : 'No Effective Date'}
+                      </span>
+                      {renderStatusBadge('inactive')}
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Not loaded into database
+                        {entry.supersedingEffectiveDate
+                          ? ` · Active ${entry.supersedingEffectiveDate}`
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {entry.sourceFile}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0">
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        disabled={parsingTimetableSource !== null}
+                        onClick={() => setConfirmDeleteKey(deleteKey)}
+                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveInactiveTimetableFile(source, entry.id);
+                            resetFileInput(inputRef);
+                            setConfirmDeleteKey(null);
+                            setErrorMessage(null);
+                            setStatusMessage(
+                              `Removed Inactive ${label} Employee Schedule (${entry.effectiveDate || entry.sourceFile}) from Local Files.`
                             );
                           }}
                           className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
@@ -1168,8 +1763,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           {parsingBulletin
             ? `Reading ${bulletinBatchLabel ? `${bulletinBatchLabel} · ` : ''}section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
             : highestActive
-              ? `${bulletins.length} of ${MAX_BULLETINS} bulletins loaded · ${activeList.length > 0 ? 'Active' : 'Scheduled'}: ${highestLabel}${highestEffective ? ` is Effective ${highestEffective}` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`
-              : `0 of ${MAX_BULLETINS} bulletins loaded · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+              ? `${bulletins.length} of ${MAX_BULLETINS} bulletins loaded${inactiveBulletins.length > 0 ? ` · ${inactiveBulletins.length} inactive` : ''} · ${activeList.length > 0 ? 'Active' : 'Scheduled'}: ${highestLabel}${highestEffective ? ` is Effective ${highestEffective}` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`
+              : `0 of ${MAX_BULLETINS} bulletins loaded${inactiveBulletins.length > 0 ? ` · ${inactiveBulletins.length} inactive` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
         </p>
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
           <button
@@ -1207,7 +1802,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         </div>
       )}
 
-      {/* Pooled Crew Board Sources (Hoboken + Newark -> One Pooled Resource, 2 Files per Division) */}
+      {/* Active Crew Board Sources (Hoboken + Newark -> One Pooled Resource, Active File Only) */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
           Crew Board Sources (PDF / Word)
@@ -1219,7 +1814,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         </div>
       </section>
 
-      {/* Pooled Employee Schedule Sources (Hoboken + Newark -> One Pooled Resource, 2 Files per Division) */}
+      {/* Active Employee Schedule Sources (Hoboken + Newark -> One Pooled Resource, Active File Only) */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
           Employee Schedule Sources (PDF / Word)
@@ -1239,7 +1834,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
 
         <div className="mt-4">{renderSingleBulletinCard()}</div>
 
-        {bulletins.length > 0 && (
+        {(bulletins.length > 0 || inactiveBulletins.length > 0) && (
           <div className="mt-4 divide-y divide-slate-200 rounded-md border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
             {(() => {
               const highestActiveId =
@@ -1346,6 +1941,88 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                 );
               });
             })()}
+            {inactiveBulletins.map((b) => {
+              const label = formatBulletinLabel(
+                b.bulletinNumber,
+                b.sourceFile,
+                b.bulletinCode,
+                b.isRevised
+              );
+              const effective =
+                resolveBulletinEffectiveFromFilename(b.sourceFile).effectiveDate ||
+                (b.effectiveIsoDate ? isoDateToUs(b.effectiveIsoDate) : '') ||
+                b.effectiveDate ||
+                '';
+              const deleteKey = `inactive-bulletin-item-${b.id}`;
+              const isConfirming = confirmDeleteKey === deleteKey;
+
+              return (
+                <div
+                  key={`inactive_${b.id}`}
+                  className="flex flex-col gap-2 bg-slate-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:bg-slate-950/40"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-semibold text-slate-600 dark:text-slate-300">
+                        {label}
+                        {effective ? ` is Effective ${effective}` : ''}
+                      </span>
+                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        Inactive
+                      </span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Not loaded into database
+                        {b.supersedingCrewBoardDate
+                          ? ` · Active Crew Board ${b.supersedingCrewBoardDate}`
+                          : b.expiresDate
+                            ? ` · Expired ${b.expiresDate}`
+                            : ''}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                      {b.sourceFile}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0">
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        disabled={parsingBulletin}
+                        onClick={() => setConfirmDeleteKey(deleteKey)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Remove
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1 dark:border-red-900 dark:bg-red-950/40">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveInactiveBulletin(b.id);
+                            resetFileInput(bulletinInputRef);
+                            setConfirmDeleteKey(null);
+                            setErrorMessage(null);
+                            setStatusMessage(`Removed Inactive ${label} from Local Files.`);
+                          }}
+                          className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                        >
+                          Confirm Remove
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -1473,6 +2150,38 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         )}
       </section>
 
+      {/* Reload All Upload Files */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Reload All Upload Files
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {isReloading
+                ? reloadProgress
+                  ? `Reloading file ${reloadProgress.current} of ${reloadProgress.total} (${reloadProgress.fileName})...`
+                  : 'Reloading uploaded files from local storage...'
+                : totalLoadedCount > 0
+                  ? `Re-read and reprocess all ${totalLoadedCount} loaded ${totalLoadedCount === 1 ? 'file' : 'files'} (Crew Boards, Employee Schedules, Bulletins, and Roster) from local storage.`
+                  : 'No uploaded files are currently stored locally.'}
+            </p>
+          </div>
+
+          <div className="shrink-0">
+            <button
+              type="button"
+              disabled={totalLoadedCount === 0 || isAnyFileOpBusy}
+              onClick={handleReloadAllFiles}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-blue-300 bg-white px-3.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 disabled:pointer-events-none disabled:opacity-45 dark:border-blue-900/70 dark:bg-slate-900 dark:text-blue-400 dark:hover:bg-blue-950/40"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isReloading ? 'animate-spin' : ''}`} />
+              {isReloading ? 'Reloading...' : 'Reload All Files'}
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Delete All Uploaded Files */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1481,8 +2190,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               Delete All Uploaded Files
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {totalLoadedCount > 0
-                ? `Remove all ${totalLoadedCount} loaded ${totalLoadedCount === 1 ? 'file' : 'files'} (Crew Boards, Employee Schedules, Bulletins, and Roster) from local storage.`
+              {totalStoredFilesCount > 0
+                ? `Remove all ${totalStoredFilesCount} loaded ${totalStoredFilesCount === 1 ? 'file' : 'files'} (Crew Boards, Employee Schedules, Bulletins, and Roster) from local storage.`
                 : 'No uploaded files are currently stored locally.'}
             </p>
           </div>
@@ -1491,13 +2200,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
             {confirmDeleteKey !== 'delete-all-uploads' ? (
               <button
                 type="button"
-                disabled={
-                  totalLoadedCount === 0 ||
-                  parsingSource !== null ||
-                  parsingTimetableSource !== null ||
-                  parsingBulletin ||
-                  parsingRoster
-                }
+                disabled={totalStoredFilesCount === 0 || isAnyFileOpBusy}
                 onClick={() => setConfirmDeleteKey('delete-all-uploads')}
                 className="inline-flex h-9 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-red-900/70 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
               >
@@ -1507,7 +2210,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
             ) : (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 dark:border-red-900 dark:bg-red-950/40">
                 <span className="text-xs font-medium text-red-700 dark:text-red-300">
-                  Delete all {totalLoadedCount} {totalLoadedCount === 1 ? 'file' : 'files'}?
+                  Delete all {totalStoredFilesCount} {totalStoredFilesCount === 1 ? 'file' : 'files'}?
                 </span>
                 <button
                   type="button"

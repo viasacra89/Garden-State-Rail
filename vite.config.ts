@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   const rootDir = import.meta.dirname;
-  let version = '1.1.0';
+  let version = '1.1.1';
   const hash = crypto.createHash('sha256');
 
   try {
@@ -108,8 +108,8 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,webmanifest}'],
-          globIgnores: ['**/404.html'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
+          globIgnores: ['**/404.html', '**/assets/aistudio/**'],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           cleanupOutdatedCaches: true,
@@ -118,6 +118,21 @@ export default defineConfig(({command}) => {
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            {
+              urlPattern: ({sameOrigin, request}) =>
+                sameOrigin && ['script', 'style', 'worker'].includes(request.destination),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gs-rail-runtime-bundles',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: ({sameOrigin, request}) =>
                 sameOrigin && ['image', 'font'].includes(request.destination),

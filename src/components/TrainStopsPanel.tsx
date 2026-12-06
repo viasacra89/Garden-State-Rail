@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   Clock,
+  Flag,
   Info,
   MapPin,
   TrainFront,
@@ -17,6 +18,7 @@ import {
   TrainSchedule,
   YardFuelMove,
 } from '../types/schedule';
+import { isCrewJobFlagman } from '../utils/crewboardParser';
 import { DIRECTION_LABELS, STOP_PREFIX_LEGEND } from '../utils/timetableParser';
 import { resolveTrainRailLine } from '../utils/railLineColors';
 import { findJobsWorkingTrain } from '../utils/trainJobMatcher';
@@ -206,8 +208,14 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
                   <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
                     {match.job.symbol}
                   </span>
-                  <span className="font-mono font-medium text-slate-700 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1 font-mono font-medium text-slate-700 dark:text-slate-300">
                     {match.job.role}
+                    {isCrewJobFlagman(match.job) && (
+                      <Flag
+                        className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                        aria-label="Flagman"
+                      />
+                    )}
                   </span>
                   <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
                     ·

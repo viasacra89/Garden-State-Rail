@@ -30,8 +30,16 @@
     <script>
       (function () {
         var RECOVERY_KEY = 'gs_rail_boot_recover_at';
-        var FALLBACK_TIMEOUT_MS = 5000;
+        var FALLBACK_TIMEOUT_MS = 8000;
         window.__GS_RAIL_MOUNTED__ = false;
+
+        function isOffline() {
+          try {
+            return typeof navigator !== 'undefined' && navigator.onLine === false;
+          } catch (e) {
+            return false;
+          }
+        }
 
         function clearSwAndCaches() {
           var jobs = [];
@@ -68,6 +76,7 @@
           var root = document.getElementById('root');
           if (!root || window.__GS_RAIL_MOUNTED__ || root.children.length > 0) return;
 
+          var offlineNow = isOffline();
           var isDark = false;
           try {
             isDark = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -94,7 +103,9 @@
 
           var title = document.createElement('h1');
           title.setAttribute('style', 'margin:0 0 8px;font-size:16px;font-weight:600');
-          title.textContent = 'Garden State Rail failed to load';
+          title.textContent = offlineNow
+            ? 'Garden State Rail is offline'
+            : 'Garden State Rail failed to load';
 
           var msg = document.createElement('p');
           msg.setAttribute(
@@ -103,8 +114,9 @@
               (isDark ? '#94a3b8' : '#475569') +
               ';line-height:1.5;word-break:break-word'
           );
-          msg.textContent =
-            reason || 'A cached app update or script failed to load. Clear the app cache and reload.';
+          msg.textContent = offlineNow
+            ? 'Your device is offline and the app did not finish starting from cache. Retry without clearing offline data, or reconnect briefly once to refresh the app cache.'
+            : reason || 'A cached app update or script failed to load. Clear the app cache and reload.';
 
           var btn = document.createElement('button');
           btn.type = 'button';
@@ -112,8 +124,12 @@
             'style',
             'background:#2563eb;color:#fff;border:0;border-radius:6px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer'
           );
-          btn.textContent = 'Clear Cache & Reload';
+          btn.textContent = offlineNow ? 'Retry Loading' : 'Clear Cache & Reload';
           btn.addEventListener('click', function () {
+            if (isOffline()) {
+              window.location.reload();
+              return;
+            }
             try {
               sessionStorage.removeItem(RECOVERY_KEY);
             } catch (e) {}
@@ -147,6 +163,11 @@
           if (window.__GS_RAIL_MOUNTED__) return;
           var root = document.getElementById('root');
           if (root && root.children.length > 0) return;
+          // Never wipe the Service Worker or offline caches while offline
+          if (isOffline()) {
+            showFallbackUi(reason);
+            return;
+          }
           var now = Date.now();
           var lastAttempt = 0;
           try {

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, ChevronDown, ChevronUp, Star, X } from 'lucide-react';
+import { AlertTriangle, Calendar, ChevronDown, ChevronUp, Flag, Star, X } from 'lucide-react';
 import { CrewJob, DayCode, TrainServiceType } from '../types/schedule';
 import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore';
 import {
+  calculateDurationMinutes,
   calculateTotalHours,
   formatHosType,
   getPendingEffectiveDateInfo,
@@ -12,6 +13,7 @@ import {
   isSingleReportDirective,
   splitAssignmentTasks,
 } from '../utils/scheduleResolver';
+import { isCrewJobFlagman } from '../utils/crewboardParser';
 import { TrainStopsPanel } from './TrainStopsPanel';
 
 interface JobDetailDrawerProps {
@@ -81,41 +83,68 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
 
   if (!job) return null;
 
-  const regularRows = job.regularSchedules.map((r) => {
-    const rowOffDuty = getOffDutyTime(r.assignment, {
+  const isFlagmanJob = isCrewJobFlagman(job);
+
+  const rawRegularRows = job.regularSchedules.map((r) => {
+    const computedOffDuty = getOffDutyTime(r.assignment, {
       days: r.days,
       role: job.role,
       onDuty: r.onDuty,
       notes: job.notes,
     });
-    const isIncomplete = !hasValidDutyTime(r.onDuty) || !hasValidDutyTime(rowOffDuty);
-    return {
-      rule: r,
-      rowOffDuty,
-      rowTotalHours: calculateTotalHours(r.onDuty, rowOffDuty),
-      isIncomplete,
-    };
+    const hasResolvedTime =
+      hasValidDutyTime(computedOffDuty) ||
+      calculateDurationMinutes(r.onDuty, computedOffDuty) !== null;
+    return { rule: r, computedOffDuty, hasResolvedTime };
   });
 
-  const holidayRows = job.holidaySchedules.map((h) => {
-    const rowOffDuty = getOffDutyTime(h.assignment, {
+  const rawHolidayRows = job.holidaySchedules.map((h) => {
+    const computedOffDuty = getOffDutyTime(h.assignment, {
       isHoliday: true,
       role: job.role,
       onDuty: h.onDuty,
       notes: job.notes,
     });
-    const isIncomplete = !hasValidDutyTime(h.onDuty) || !hasValidDutyTime(rowOffDuty);
+    const hasResolvedTime =
+      hasValidDutyTime(computedOffDuty) ||
+      calculateDurationMinutes(h.onDuty, computedOffDuty) !== null;
+    return { rule: h, computedOffDuty, hasResolvedTime };
+  });
+
+  const useFlagFallback =
+    isFlagmanJob &&
+    !rawRegularRows.some((item) => item.hasResolvedTime) &&
+    !rawHolidayRows.some((item) => item.hasResolvedTime);
+
+  const regularRows = rawRegularRows.map(({ rule: r, computedOffDuty }) => {
+    const rowOffDuty = useFlagFallback ? 'Flag' : computedOffDuty;
+    const isDrill = !useFlagFallback && rowOffDuty === 'Drill';
+    const isIncomplete =
+      !useFlagFallback && (!hasValidDutyTime(r.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
+    return {
+      rule: r,
+      rowOffDuty,
+      rowTotalHours: useFlagFallback ? '—' : calculateTotalHours(r.onDuty, rowOffDuty),
+      isIncomplete,
+    };
+  });
+
+  const holidayRows = rawHolidayRows.map(({ rule: h, computedOffDuty }) => {
+    const rowOffDuty = useFlagFallback ? 'Flag' : computedOffDuty;
+    const isDrill = !useFlagFallback && rowOffDuty === 'Drill';
+    const isIncomplete =
+      !useFlagFallback && (!hasValidDutyTime(h.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
     return {
       rule: h,
       rowOffDuty,
-      rowTotalHours: calculateTotalHours(h.onDuty, rowOffDuty),
+      rowTotalHours: useFlagFallback ? '—' : calculateTotalHours(h.onDuty, rowOffDuty),
       isIncomplete,
     };
   });
 
   const hasIncompleteRegular =
-    regularRows.length === 0 || regularRows.some((item) => item.isIncomplete);
-  const hasIncompleteHoliday = holidayRows.some((item) => item.isIncomplete);
+    !useFlagFallback && (regularRows.length === 0 || regularRows.some((item) => item.isIncomplete));
+  const hasIncompleteHoliday = !useFlagFallback && holidayRows.some((item) => item.isIncomplete);
   const pendingEffectiveInfo = getPendingEffectiveDateInfo(job);
 
   return (
@@ -140,8 +169,14 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
               <h2 className="font-mono text-2xl font-bold text-slate-900 dark:text-white">
                 {job.symbol}
               </h2>
-              <span className="font-mono text-sm font-semibold text-slate-600 dark:text-slate-300">
+              <span className="inline-flex items-center gap-1.5 font-mono text-sm font-semibold text-slate-600 dark:text-slate-300">
                 {job.role}
+                {isFlagmanJob && (
+                  <Flag
+                    className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                    aria-label="Flagman"
+                  />
+                )}
               </span>
             </div>
           </div>
@@ -198,7 +233,11 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
             <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
               Regular Weekly Schedule
             </h3>
-            {hasIncompleteRegular && (
+            {useFlagFallback ? (
+              <div className="mt-2 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+                <span>Flag</span>
+              </div>
+            ) : hasIncompleteRegular ? (
               <div
                 role="alert"
                 className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -206,7 +245,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                 <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                 <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
               </div>
-            )}
+            ) : null}
             <div className="mt-2 overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -216,13 +255,18 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                     <th className="px-4 py-2">Total Hours</th>
                     <th className="px-4 py-2">Days</th>
                     <th className="px-3 py-2">HOS</th>
-                    <th className="px-4 py-2">Assignment (Train Numbers)</th>
+                    <th className="px-4 py-2">
+                      {useFlagFallback ? 'Daily Assignment' : 'Assignment (Train Numbers)'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {regularRows.map(({ rule: r, rowOffDuty, rowTotalHours }) => {
-                    const rowOnDutyMissing = !hasValidDutyTime(r.onDuty);
-                    const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
+                    const rowOnDutyMissing = !useFlagFallback && !hasValidDutyTime(r.onDuty);
+                    const rowOffDutyMissing =
+                      !useFlagFallback &&
+                      rowOffDuty !== 'Drill' &&
+                      !hasValidDutyTime(rowOffDuty);
                     return (
                     <tr key={r.id}>
                       <td
@@ -236,9 +280,11 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                       </td>
                       <td
                         className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
-                          rowOffDutyMissing
-                            ? 'text-red-600 dark:text-red-400'
-                            : 'text-slate-700 dark:text-slate-300'
+                          useFlagFallback
+                            ? 'font-semibold text-amber-700 dark:text-amber-400'
+                            : rowOffDutyMissing
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         {rowOffDuty || '—'}
@@ -253,9 +299,10 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                         {formatHosType(r.hos, job.fraHosType) || '—'}
                       </td>
                       <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
-                        {isProseYardInstruction(r.assignment) ||
+                        {useFlagFallback ||
+                        isProseYardInstruction(r.assignment) ||
                         isSingleReportDirective(r.assignment) ? (
-                          <div>{r.assignment}</div>
+                          <div>{r.assignment || '—'}</div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
                             {splitAssignmentTasks(r.assignment).map((trainCode, idx) => {
@@ -323,14 +370,16 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                 </tbody>
               </table>
             </div>
-            <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Click any Train Number to inspect its station stops and see which other jobs work that
-              train.
-            </p>
+            {!useFlagFallback && (
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Click any Train Number to inspect its station stops and see which other jobs work that
+                train.
+              </p>
+            )}
           </div>
 
           {/* Inline Inspected Train Stops & Working Jobs Panel */}
-          {inspectedTrain && inspectedLookup && (
+          {!useFlagFallback && inspectedTrain && inspectedLookup && (
             <div>
               <div className="mb-1.5 flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -382,12 +431,16 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                 <span className="text-xs font-semibold tracking-wide text-slate-600 dark:text-slate-300">
                   Holiday Schedule
                 </span>
-                {hasIncompleteHoliday && (
+                {useFlagFallback && holidayRows.length > 0 ? (
+                  <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                    Flag
+                  </span>
+                ) : hasIncompleteHoliday ? (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     Incomplete
                   </span>
-                )}
+                ) : null}
               </div>
               {holidayScheduleOpen ? (
                 <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
@@ -402,7 +455,11 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                 </p>
               ) : (
                 <div>
-                  {hasIncompleteHoliday && (
+                  {useFlagFallback ? (
+                    <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
+                      <span>Flag</span>
+                    </div>
+                  ) : hasIncompleteHoliday ? (
                     <div
                       role="alert"
                       className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
@@ -410,7 +467,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                       <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
                       <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
                     </div>
-                  )}
+                  ) : null}
                   <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
@@ -420,13 +477,18 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                         <th className="px-4 py-2">Total Hours</th>
                         <th className="px-4 py-2">Holiday</th>
                         <th className="px-3 py-2">HOS</th>
-                        <th className="px-4 py-2">Assignment</th>
+                        <th className="px-4 py-2">
+                          {useFlagFallback ? 'Daily Assignment' : 'Assignment'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {holidayRows.map(({ rule: h, rowOffDuty, rowTotalHours }) => {
-                        const rowOnDutyMissing = !hasValidDutyTime(h.onDuty);
-                        const rowOffDutyMissing = !hasValidDutyTime(rowOffDuty);
+                        const rowOnDutyMissing = !useFlagFallback && !hasValidDutyTime(h.onDuty);
+                        const rowOffDutyMissing =
+                          !useFlagFallback &&
+                          rowOffDuty !== 'Drill' &&
+                          !hasValidDutyTime(rowOffDuty);
                         return (
                         <tr key={h.id}>
                           <td
@@ -440,9 +502,11 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                           </td>
                           <td
                             className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
-                              rowOffDutyMissing
-                                ? 'text-red-600 dark:text-red-400'
-                                : 'text-slate-700 dark:text-slate-300'
+                              useFlagFallback
+                                ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                : rowOffDutyMissing
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
                             {rowOffDuty || '—'}
@@ -457,9 +521,10 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                             {formatHosType(h.hos, job.fraHosType) || '—'}
                           </td>
                           <td className="px-4 py-2.5 font-mono text-slate-800 dark:text-slate-200">
-                            {isProseYardInstruction(h.assignment) ||
+                            {useFlagFallback ||
+                            isProseYardInstruction(h.assignment) ||
                             isSingleReportDirective(h.assignment) ? (
-                              h.assignment
+                              h.assignment || '—'
                             ) : (
                               <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
                                 {splitAssignmentTasks(h.assignment).map((trainCode, idx) => {

@@ -9,17 +9,25 @@ import {
 } from '../types/schedule';
 import {
   canonicalizeHolidayName,
+  extractInlineFraHos,
+  extractLeadingCrewRole,
   extractLeadingHosFromAssignment,
   formatDaysLabel,
+  hasShiftDurationNoteLine,
   HOLIDAY_EXPR_SRC,
   inferTerminalFromSymbol,
+  isFlagmanRole,
   isHolidayLabel,
   matchTerminalHeading,
   normalizeColumnarFields,
+  normalizeCrewRole,
   normalizeTime,
   parseDaysExpression,
   PdfPageInput,
   PdfTextItem,
+  ROLE_RE,
+  ROLE_TOKEN_SRC,
+  stripLeadingCrewRole,
 } from './crewboardParser';
 import {
   effectiveDateToIso,
@@ -48,7 +56,6 @@ export interface BulletinParseResult {
 const ROAD_SYMBOL_RE = /^[A-Z]{2}-\d{2,3}$/;
 const EXTRA_SYMBOL_RE = /^O[A-Z]{3,5}\d+$/;
 const YARD_SYMBOL_RE = /^(Y[A-Z]-\d{2,3}|UM-81)$/;
-const ROLE_RE = /^(CO|AC|TC|COND)$/;
 const TIME_RE = /^\d{1,2}\s*:\s*\d{2}\s*(A\.?M\.?|P\.?M\.?)$/i;
 const INLINE_TIME_RE = /\b\d{1,2}\s*:\s*\d{2}\s*(?:A\.?M\.?|P\.?M\.?)\b/i;
 const HOS_RE = /^\([0-9A-Za-z]+\)$/;
@@ -67,22 +74,7 @@ function normalizeBulletinTypography(input: string): string {
     .replace(/[\u00A0\u2007\u202F]/g, ' ');
 }
 
-function extractInlineFraHos(line: string): {
-  hasFra: boolean;
-  fraText: string;
-  hosTag: string;
-  withoutFra: string;
-} {
-  if (!/FRA\s*-?\s*H\.?O\.?S/i.test(line)) {
-    return { hasFra: false, fraText: '', hosTag: '', withoutFra: line.trim() };
-  }
-  const fraM = line.match(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S\.?\s*(?:["']([^"']+)["']|(Type\s*[12]))/i);
-  const typeLabel = fraM ? (fraM[1] || fraM[2] || '').trim() : '';
-  const fraText = typeLabel ? `FRA - H.O.S "${typeLabel}"` : line.replace(/^\*+\s*/, '').trim();
-  const hosTag = typeLabel ? (/2/.test(typeLabel) ? '(2)' : '(1)') : '';
-  const withoutFra = line.replace(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S.*/i, '').trim();
-  return { hasFra: true, fraText, hosTag, withoutFra };
-}
+
 
 // Non-change Bulletin section/reason headers that terminate a prior Assignment Change / New Assignment / Abolished section
 const NON_CHANGE_SECTION_RE =
@@ -91,6 +83,10 @@ const NON_CHANGE_SECTION_RE =
 // Sections whose entries are award/disposition notices rather than open job advertisements
 const AWARD_OR_CANCEL_SECTION_RE =
   /\b(?:awards?|awarded\s+to|successful\s+bidder|annul(?:led|ment)|displace(?:d|ment)|cancel(?:led|lation)?)\b/i;
+
+// Terminal "AWARDS TO TRAINMEN’S BULLENTIN" (or BULLETIN) section: all data underneath is ignored (case-insensitive)
+const AWARDS_TO_TRAINMENS_BULLETIN_RE =
+  /\bAWARDS\s+TO\s+TRAINMEN['’`\u2018\u2019]?\s*S\s+BULLEN?TIN\b/i;
 
 // Prose / general notice lines that appear in document preambles and should not start a non-change job section
 const PREAMBLE_PROSE_RE =
@@ -238,21 +234,23 @@ function extractSymbolFromRow(
 ): {
   symbolHit: { symbol: string; category: JobCategory } | null;
   inlineRole: string | null;
+  inlineIsFlagman: boolean;
 } {
   const trimmedFull = fullLine.trim();
   if (!trimmedFull || trimmedFull.startsWith('**')) {
-    return { symbolHit: null, inlineRole: null };
+    return { symbolHit: null, inlineRole: null, inlineIsFlagman: false };
   }
 
   // 1. Direct check on colSymbol (x < 110) with normalized dashes
   const direct = detectSymbolFromLeft(colSymbol);
   if (direct) {
     const roleM = trimmedFull.match(
-      new RegExp(`${SYMBOL_TOKEN_SRC}[\\s\\-/(|]*(CO|AC|TC|COND)\\b`, 'i')
+      new RegExp(`${SYMBOL_TOKEN_SRC}[\\s\\-/(|]*(${ROLE_TOKEN_SRC})(?=\\s|$|:|\\)|,)`, 'i')
     );
     return {
       symbolHit: direct,
-      inlineRole: roleM ? (roleM[1].toUpperCase() === 'COND' ? 'CO' : roleM[1].toUpperCase()) : null,
+      inlineRole: roleM ? normalizeCrewRole(roleM[1]) || null : null,
+      inlineIsFlagman: roleM ? isFlagmanRole(roleM[1]) : false,
     };
   }
 
@@ -265,23 +263,27 @@ function extractSymbolFromRow(
 
   const tryMatchPrefixRegion = (
     text: string
-  ): { symbolHit: { symbol: string; category: JobCategory }; inlineRole: string | null } | null => {
+  ): {
+    symbolHit: { symbol: string; category: JobCategory };
+    inlineRole: string | null;
+    inlineIsFlagman: boolean;
+  } | null => {
     if (!text) return null;
     if (/^(?:PRIOR\s+INCUMBENT|AWARDED\s+TO|REPLACES|SUPERSEDES|SEE\s+NOTE|TRAINMEN\s+CREW\s+BOARD)\b/i.test(text)) {
       return null;
     }
     const prefixRe = new RegExp(
-      `^${LEADING_PREFIX_TOKENS_SRC}(${SYMBOL_TOKEN_SRC})(?=$|[\\s\\-/|:(,*•)]|(?:CO|AC|TC|COND)\\b)(?:[\\s\\-/|(]*(CO|AC|TC|COND)\\b)?`,
+      `^${LEADING_PREFIX_TOKENS_SRC}(${SYMBOL_TOKEN_SRC})(?=$|[\\s\\-/|:(,*•)]|(?:${ROLE_TOKEN_SRC})(?=\\s|$|:|\\)|,))(?:[\\s\\-/|(]*(${ROLE_TOKEN_SRC})(?=\\s|$|:|\\)|,))?`,
       'i'
     );
     const m = text.match(prefixRe);
     if (!m) return null;
     const hit = detectSymbolFromLeft(m[1]);
     if (!hit) return null;
-    const rawRole = m[2] ? m[2].toUpperCase() : '';
     return {
       symbolHit: hit,
-      inlineRole: rawRole ? (rawRole === 'COND' ? 'CO' : rawRole) : null,
+      inlineRole: m[2] ? normalizeCrewRole(m[2]) || null : null,
+      inlineIsFlagman: m[2] ? isFlagmanRole(m[2]) : false,
     };
   };
 
@@ -294,20 +296,21 @@ function extractSymbolFromRow(
   const fromFullPrefix = tryMatchPrefixRegion(preTimeLine);
   if (fromFullPrefix) return fromFullPrefix;
 
-  return { symbolHit: null, inlineRole: null };
+  return { symbolHit: null, inlineRole: null, inlineIsFlagman: false };
 }
 
 function stripLeadingJobIdentity(line: string): string {
-  return line
+  const withoutSym = line
     .replace(
       new RegExp(
-        `^${LEADING_PREFIX_TOKENS_SRC}${SYMBOL_TOKEN_SRC}(?:[*•\\s\\-/|(]*(?:CO|AC|TC|COND)\\b\\)?[\\s:/\\-]*)?`,
+        `^${LEADING_PREFIX_TOKENS_SRC}${SYMBOL_TOKEN_SRC}(?:[*•\\s\\-/|(]*(?:${ROLE_TOKEN_SRC})(?=\\s|$|:|\\))\\)?[\\s:/\\-]*)?`,
         'i'
       ),
       ''
     )
-    .replace(/^\(?(?:CO|AC|TC|COND)\)?\b[\s:/\-]*/i, '')
+    .replace(new RegExp(`^\\(${ROLE_TOKEN_SRC}\\)[\\s:/\\-]*`, 'i'), '')
     .trim();
+  return stripLeadingCrewRole(withoutSym);
 }
 
 function extractInlineAbolishedJobs(
@@ -316,18 +319,22 @@ function extractInlineAbolishedJobs(
   pageNumber: number
 ): CrewJob[] {
   const results: CrewJob[] = [];
-  const symRe = /\b(Y[A-Z]\s*-\s*\d{2,3}|UM\s*-\s*81|[A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)(?:[\s\-/|(]+(CO|AC|TC|COND)\b)?/gi;
+  const symRe = new RegExp(
+    `\\b(Y[A-Z]\\s*-\\s*\\d{2,3}|UM\\s*-\\s*81|[A-Z]{2}\\s*-\\s*\\d{2,3}|O[A-Z]{3,5}\\d+)(?:[\\s\\-/|(]+(${ROLE_TOKEN_SRC})(?=\\s|$|:|\\)|,))?`,
+    'gi'
+  );
   let match: RegExpExecArray | null;
   while ((match = symRe.exec(line)) !== null) {
     const rawSymbol = match[1];
     const hit = detectSymbolFromLeft(rawSymbol);
     if (!hit) continue;
-    const rawRole = match[2] ? match[2].toUpperCase() : '';
-    const role = rawRole === 'COND' ? 'CO' : rawRole;
+    const role = match[2] ? normalizeCrewRole(match[2]) : '';
+    const isFlagman = match[2] ? isFlagmanRole(match[2]) : false;
     results.push({
       id: '',
       symbol: hit.symbol,
       role,
+      ...(isFlagman ? { isFlagman: true } : {}),
       terminal: inferTerminalFromSymbol(hit.symbol, currentTerminal, hit.category),
       category: hit.category,
       regularSchedules: [],
@@ -374,6 +381,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
     colAssign: string;
     symbolHit: { symbol: string; category: JobCategory } | null;
     inlineRole: string | null;
+    inlineIsFlagman: boolean;
     marker: BulletinLineMarker | null;
     isDivider: boolean;
     isNonChange: boolean;
@@ -381,12 +389,26 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
   }
 
   const flatRows: FlatRow[] = [];
+  let reachedAwardsSection = false;
+  let prevFullLine = '';
 
   for (const page of pages) {
+    if (reachedAwardsSection) break;
     const rows = groupIntoRows(page.items, 3.5);
     for (const row of rows) {
       const fullLine = joinTokens(row.items);
       if (!fullLine) continue;
+
+      if (AWARDS_TO_TRAINMENS_BULLETIN_RE.test(fullLine)) {
+        reachedAwardsSection = true;
+        break;
+      }
+      if (prevFullLine && AWARDS_TO_TRAINMENS_BULLETIN_RE.test(`${prevFullLine} ${fullLine}`)) {
+        flatRows.pop();
+        reachedAwardsSection = true;
+        break;
+      }
+      prevFullLine = fullLine;
 
       if (documentHints.length < 40) {
         documentHints.push(fullLine);
@@ -398,7 +420,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       const colHos = joinTokens(row.items.filter((i) => i.x >= 275 && i.x < 320));
       const colAssign = joinTokens(row.items.filter((i) => i.x >= 320));
 
-      const { symbolHit, inlineRole } = extractSymbolFromRow(row.items, colSymbol, fullLine);
+      const { symbolHit, inlineRole, inlineIsFlagman } = extractSymbolFromRow(row.items, colSymbol, fullLine);
       const marker = parseBulletinMarkerLine(fullLine);
       const isNonChange = isNonChangeSectionLine(fullLine);
 
@@ -413,6 +435,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         colAssign,
         symbolHit,
         inlineRole,
+        inlineIsFlagman,
         marker,
         isDivider: isDividerLine(fullLine),
         isNonChange,
@@ -743,6 +766,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         id: '',
         symbol,
         role: r.inlineRole || 'CO',
+        ...(r.inlineIsFlagman ? { isFlagman: true } : {}),
         terminal,
         category,
         regularSchedules: [],
@@ -786,23 +810,51 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       currentJobRawLines.push(fullLine);
     }
 
-    // Role marker in first column (even if On Duty time shifted into x < 110, e.g. "TC 08:48 AM")
-    const firstColTok = colSymbol.trim().split(/\s+/)[0]?.toUpperCase() || '';
-    const leadingLineRoleM = fullLine.match(/^(CO|AC|TC|COND)\b/i);
-    if (ROLE_RE.test(firstColTok)) {
-      currentJob.role = firstColTok === 'COND' ? 'CO' : firstColTok;
+    // Role marker in first column (or uppercase leading role anywhere on line regardless of trailing right-column text)
+    const colRoleCandidate = colSymbol
+      .replace(new RegExp(`^${SYMBOL_TOKEN_SRC}\\s*`, 'i'), '')
+      .trim();
+    const { role: colRole, isFlagman: colIsFlagman } = extractLeadingCrewRole(colRoleCandidate);
+    const lineRoleCandidate = fullLine
+      .replace(new RegExp(`^${SYMBOL_TOKEN_SRC}\\s*`, 'i'), '')
+      .trim();
+    const {
+      role: lineRole,
+      isFlagman: lineIsFlagman,
+      rawToken: lineRawToken,
+    } = extractLeadingCrewRole(lineRoleCandidate);
+    const isUppercaseLineRole = Boolean(lineRawToken && lineRawToken === lineRawToken.toUpperCase());
+    let strippedRoleFromLine = false;
+    if (colRole) {
+      currentJob.role = colRole;
+      if (colIsFlagman) currentJob.isFlagman = true;
       currentJobHasExplicitRole = true;
-    } else if (leadingLineRoleM) {
-      const roleTok = leadingLineRoleM[1].toUpperCase();
-      currentJob.role = roleTok === 'COND' ? 'CO' : roleTok;
+      strippedRoleFromLine = true;
+    } else if (
+      lineRole &&
+      (isUppercaseLineRole ||
+        lineIsFlagman ||
+        INLINE_TIME_RE.test(lineRoleCandidate) ||
+        ROLE_RE.test(lineRoleCandidate) ||
+        /FRA|RELIEF\s+DAYS|HOURS?|HRS?/i.test(lineRoleCandidate))
+    ) {
+      currentJob.role = lineRole;
+      if (lineIsFlagman) currentJob.isFlagman = true;
       currentJobHasExplicitRole = true;
+      strippedRoleFromLine = true;
     }
 
-    // FRA HOS line (standalone footer OR inline suffix on an Extra Assignment schedule row)
+    // FRA HOS line (standalone footer OR inline suffix on an Extra/Yard Assignment schedule row)
     const fraInfo = extractInlineFraHos(fullLine);
     if (fraInfo.hasFra) {
       if (!INLINE_TIME_RE.test(fraInfo.withoutFra)) {
         currentJob.fraHosType = fraInfo.fraText;
+        const noteRem = stripLeadingCrewRole(
+          fraInfo.withoutFra.replace(/^(?:[A-Z]{2}\s*-\s*\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
+        );
+        if (noteRem && !currentJob.notes.includes(noteRem)) {
+          currentJob.notes.push(noteRem);
+        }
         inReliefContinuation = false;
         lastTarget = null;
         continue;
@@ -812,12 +864,28 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       }
     }
 
-    const cleanFullLine = fraInfo.withoutFra;
-    const cleanColAssign = colAssign.replace(/\*\*?\s*FRA\s*-?\s*H\.?O\.?S.*/i, '').trim();
+    const cleanFullLine = strippedRoleFromLine
+      ? stripLeadingCrewRole(fraInfo.withoutFra)
+      : fraInfo.withoutFra;
+    const rawCleanColAssign = extractInlineFraHos(colAssign).withoutFra;
+    const cleanColAssign = strippedRoleFromLine
+      ? stripLeadingCrewRole(rawCleanColAssign)
+      : rawCleanColAssign;
 
-    // Special note line
-    if (cleanFullLine.startsWith('**') && !/FRA/i.test(cleanFullLine)) {
-      currentJob.notes.push(cleanFullLine.trim());
+    // Special note line (including shift duration notes like "10 hours/standard lunch" or "***ALL HOLIDAYS: ...")
+    if (
+      (cleanFullLine.startsWith('**') && !/FRA/i.test(cleanFullLine)) ||
+      (!INLINE_TIME_RE.test(cleanFullLine) &&
+        !colOnDuty &&
+        (/\*\*\*ALL HOLIDAYS/i.test(cleanFullLine) ||
+          hasShiftDurationNoteLine(cleanFullLine)))
+    ) {
+      const noteText = stripLeadingCrewRole(
+        cleanFullLine.replace(/^(?:[A-Z]{2}-\d{2,3}|O[A-Z]{3,5}\d+)\b\s*/i, '')
+      );
+      if (noteText && !currentJob.notes.includes(noteText)) {
+        currentJob.notes.push(noteText);
+      }
       inReliefContinuation = false;
       continue;
     }
@@ -847,6 +915,12 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\*{0,3}$/i.test(cleanFullLine.trim()) ||
       /^\*{0,3}\s*(?:WORKING\s+)?HOLIDAYS?\s*:?\s*\*{0,3}$/i.test(cleanColAssign)
     ) {
+      lastTarget = null;
+      inReliefContinuation = false;
+      continue;
+    }
+
+    if (/^(?:VICE|PRIOR\s+INCUMBENT)\b[:\s]/i.test(cleanFullLine.trim())) {
       lastTarget = null;
       inReliefContinuation = false;
       continue;
@@ -903,13 +977,18 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         .slice(0, timeIdx)
         .replace(/[\s\-/|:,]+$/g, '')
         .trim();
+      const isProsePreposition = /\b(?:at|@|in|on|for|from|until|till?|by|around|before|after)\s*$/i.test(
+        beforeTime
+      );
+      const termHit = matchTerminalHeading(beforeTime);
       if (
         beforeTime.length > 0 &&
         beforeTime.length <= 40 &&
+        !isProsePreposition &&
         !AWARD_OR_CANCEL_SECTION_RE.test(beforeTime) &&
-        !/\b(?:prior\s+incumbent|reports?\s+to|effective)\b/i.test(beforeTime)
+        !/\b(?:prior\s+incumbent|reports?\s+to|effective)\b/i.test(beforeTime) &&
+        (!lastTarget || Boolean(termHit) || /^[*•\-\d.)/\sA-Z]{1,12}$/.test(beforeTime))
       ) {
-        const termHit = matchTerminalHeading(beforeTime);
         if (termHit && (!currentJob.terminal || currentJob.terminal === 'TERMINAL')) {
           currentJob.terminal = termHit;
         }
@@ -917,11 +996,19 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       }
     }
 
-    // Strip optional "- HH:MM AM/PM" off-duty time right after on-duty time (e.g. "05:28 AM - 01:28 PM MON-FRI")
-    const rangeStrippedLine = strippedLine.replace(
-      /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s*[-–to]+\s*\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?/i,
-      '$1'
+    // Capture & strip optional "- HH:MM AM/PM" off-duty time right after on-duty time (e.g. "05:28 AM - 01:28 PM MON-FRI")
+    const rangeMatch = strippedLine.match(
+      /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s*[-–to]+\s*(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)/i
     );
+    const rangeOffDutySuffix = rangeMatch ? `OFF DUTY ${normalizeTime(rangeMatch[2])}` : '';
+    const rangeStrippedLine = rangeMatch
+      ? `${rangeMatch[1]}${strippedLine.slice(rangeMatch[0].length)}`
+      : strippedLine;
+
+    const appendRangeOffDuty = (assignText: string): string => {
+      if (!rangeOffDutySuffix || /OFF\s+DUTY|O\/D|O\.D\./i.test(assignText)) return assignText;
+      return assignText ? `${assignText} ${rangeOffDutySuffix}` : rangeOffDutySuffix;
+    };
 
     const inlineWithHos = rangeStrippedLine.match(
       /^(\d{1,2}\s*:\s*\d{2}\s*[AP]\.?M\.?)\s+(.+?)\s*(\([0-9A-Za-z]+\))(?:\s+(.*))?$/i
@@ -935,13 +1022,14 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         .replace(NEW_ASSIGNMENT_RE, '')
         .trim();
       const cleaned = extractLeadingHosFromAssignment(rawAssign, inlineWithHos[3].trim());
+      const finalAssignment = appendRangeOffDuty(cleaned.assignment);
       if (isHolidayLabel(dayOrHol)) {
         currentJob.holidaySchedules.push({
           id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
           holiday: canonicalizeHolidayName(dayOrHol),
           onDuty,
           hos: cleaned.hos,
-          assignment: cleaned.assignment,
+          assignment: finalAssignment,
         });
         lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
       } else {
@@ -951,7 +1039,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
           daysLabel: dayOrHol,
           days: parseDaysExpression(dayOrHol),
           hos: cleaned.hos,
-          assignment: cleaned.assignment,
+          assignment: finalAssignment,
         });
         lastTarget = { type: 'regular', index: currentJob.regularSchedules.length - 1 };
       }
@@ -975,13 +1063,14 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
         .replace(NEW_ASSIGNMENT_RE, '')
         .trim();
       const cleaned = extractLeadingHosFromAssignment(rawAssign, fraInfo.hosTag);
+      const finalAssignment = appendRangeOffDuty(cleaned.assignment);
       if (isHolidayLabel(dayOrHol)) {
         currentJob.holidaySchedules.push({
           id: `${currentJob.symbol}-h-${currentJob.holidaySchedules.length + 1}`,
           holiday: canonicalizeHolidayName(dayOrHol),
           onDuty,
           hos: cleaned.hos,
-          assignment: cleaned.assignment,
+          assignment: finalAssignment,
         });
         lastTarget = { type: 'holiday', index: currentJob.holidaySchedules.length - 1 };
       } else {
@@ -991,7 +1080,7 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
           daysLabel: dayOrHol,
           days: parseDaysExpression(dayOrHol),
           hos: cleaned.hos,
-          assignment: cleaned.assignment,
+          assignment: finalAssignment,
         });
         lastTarget = { type: 'regular', index: currentJob.regularSchedules.length - 1 };
       }
@@ -1038,10 +1127,28 @@ export function parseBulletinPages(pages: PdfPageInput[]): BulletinParseResult {
       continue;
     }
 
-    // Wrapped continuation of assignment string
-    if (!colOnDuty && !colDays && !colHos && cleanColAssign && lastTarget && !r.marker && !r.isNonChange) {
-      let cont = cleanColAssign.replace(/\uFFFD/g, '-').trim();
-      if (cont && !/^Page\s+\d+/i.test(cont)) {
+    // Wrapped continuation of assignment string (includes single-margin plain-text fallback rows
+    // and rows where a shifted role token like CO/FL landed in the On Duty column x=110..169)
+    const effectiveColOnDuty =
+      strippedRoleFromLine && ROLE_RE.test(colOnDuty.trim()) ? '' : colOnDuty;
+    const isSingleMarginRow =
+      !effectiveColOnDuty &&
+      !colDays &&
+      !colHos &&
+      !cleanColAssign &&
+      r.row.items.every((i) => i.x < 110);
+    const continuationCandidate = cleanColAssign || (isSingleMarginRow ? cleanFullLine : '');
+    if (
+      !effectiveColOnDuty &&
+      !colDays &&
+      !colHos &&
+      continuationCandidate &&
+      lastTarget &&
+      !r.marker &&
+      !r.isNonChange
+    ) {
+      let cont = continuationCandidate.replace(/\uFFFD/g, '-').trim();
+      if (cont && !/^Page\s+\d+/i.test(cont) && !matchTerminalHeading(cont)) {
         const targetRule =
           lastTarget.type === 'regular'
             ? currentJob.regularSchedules[lastTarget.index]

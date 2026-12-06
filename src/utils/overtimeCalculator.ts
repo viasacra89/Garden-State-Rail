@@ -5,34 +5,60 @@ import {
   DivisionId,
 } from '../types/schedule';
 import { OffDutyLookupFn } from '../hooks/useTimetableStore';
-import { formatDaysLabel } from './crewboardParser';
+import { formatDaysLabel, isCrewJobFlagman } from './crewboardParser';
 import {
+  addDays,
+  calculateDailyOvertimeMinutes,
   calculateDurationMinutes,
+  calculatePaidHoursMinutes,
   calculateWeeklyOvertimeMinutes,
+  DailyOvertimeInput,
+  formatDecimalHours,
   formatDurationMinutes,
+  getHolidayNameForDate,
   getPrimaryOnDutyTime,
   getWeekDates,
   hasValidDutyTime,
+  HOLIDAY_OFF_MINUTES,
+  parseISODate,
   resolveJobForDate,
+  toISODate,
 } from './scheduleResolver';
 
 export const OVERTIME_PAGE_SIZE = 25;
 
 export interface JobWeeklyOvertimeRow {
   job: CrewJob;
+  isFlagman: boolean;
+  usesFlagFallback: boolean;
+  usesDrillFallback: boolean;
   division: DivisionId;
   workingDaysLabel: string;
   onDuty: string;
   overtimeMinutes: number | null;
   overtimeFormatted: string;
+  overtimeDecimalFormatted: string | null;
+  paidMinutes: number | null;
+  paidFormatted: string;
+  paidDecimalFormatted: string | null;
   overtimeDaysCount: number;
+  workingHolidayDaysCount: number;
   totalWorkedMinutes: number | null;
   hasIncompleteDutyTime: boolean;
 }
 
+export type OvertimeScheduleMode = 'normal' | 'holiday';
+
+export interface OvertimeHolidayWeekOption {
+  weekStartIso: string;
+  label: string;
+  holidays: string[];
+}
+
 export interface OvertimeViewState {
   search: string;
-  divisionFilter: DivisionId | 'ALL';
+  scheduleMode: OvertimeScheduleMode;
+  weekStartIso: string | null;
   sortDirection: 'desc' | 'asc';
   page: number;
   lastSelectedJobId: string | null;
@@ -40,57 +66,211 @@ export interface OvertimeViewState {
 
 export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   search: '',
-  divisionFilter: 'ALL',
+  scheduleMode: 'normal',
+  weekStartIso: null,
   sortDirection: 'desc',
   page: 1,
   lastSelectedJobId: null,
 };
 
+export function getHolidayWeekOptions(todayIso: string): OvertimeHolidayWeekOption[] {
+  const currentWeekStartIso = getWeekDates(todayIso)[0];
+  const cutoff = parseISODate(todayIso);
+  cutoff.setMonth(cutoff.getMonth() + 6);
+  const sixMonthCutoffIso = toISODate(cutoff);
+
+  const options: OvertimeHolidayWeekOption[] = [];
+  for (let offset = 0; offset <= 28; offset += 1) {
+    const startIso = addDays(currentWeekStartIso, offset * 7);
+    const dates = getWeekDates(startIso);
+    const holidays = dates
+      .map((d) => getHolidayNameForDate(d))
+      .filter((h): h is string => Boolean(h));
+    const hasHolidayWithin6Months = dates.some(
+      (d) => Boolean(getHolidayNameForDate(d)) && d <= sixMonthCutoffIso
+    );
+    if (holidays.length === 0 || !hasHolidayWithin6Months) {
+      continue;
+    }
+    const mon = parseISODate(dates[0]);
+    const sun = parseISODate(dates[6]);
+    const sameYear = mon.getFullYear() === sun.getFullYear();
+    const startFmt = mon.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    });
+    const endFmt = sun.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const parts = [`${startFmt} – ${endFmt}`];
+    if (offset === 0) parts.push('(This Week)');
+    parts.push(`· ${holidays.join(', ')}`);
+    options.push({
+      weekStartIso: startIso,
+      label: parts.join(' '),
+      holidays,
+    });
+  }
+  return options;
+}
+
+export function jobHasAnyWorkingDutyTime(
+  job: CrewJob | null | undefined,
+  getOffDutyTime: OffDutyLookupFn,
+  targetDate?: string
+): boolean {
+  if (!job) return false;
+  for (const r of job.regularSchedules ?? []) {
+    const offDuty = getOffDutyTime(r.assignment, {
+      days: r.days,
+      role: job.role,
+      targetDate,
+      onDuty: r.onDuty,
+      notes: job.notes,
+    });
+    if (hasValidDutyTime(offDuty) || calculateDurationMinutes(r.onDuty, offDuty) !== null) {
+      return true;
+    }
+  }
+  for (const h of job.holidaySchedules ?? []) {
+    const offDuty = getOffDutyTime(h.assignment, {
+      isHoliday: true,
+      role: job.role,
+      targetDate,
+      onDuty: h.onDuty,
+      notes: job.notes,
+    });
+    if (hasValidDutyTime(offDuty) || calculateDurationMinutes(h.onDuty, offDuty) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function computeJobWeeklyOvertimeRows(
   jobs: CrewJob[],
   todayIso: string,
   getOffDutyTime: OffDutyLookupFn,
-  getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob
+  getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob,
+  options?: { ignoreHolidays?: boolean }
 ): JobWeeklyOvertimeRow[] {
   const weekDates = getWeekDates(todayIso);
 
   return jobs.map((job) => {
-    const dailyDurations: Array<number | null> = [];
+    const dailyOvertimeInputs: Array<DailyOvertimeInput | null> = [];
     let overtimeDaysCount = 0;
+    let workingHolidayDaysCount = 0;
     let totalWorked = 0;
+    let totalPaid = 0;
     let countedDays = 0;
+    let countedPaidDays = 0;
+    let hasAnyWorkingDay = false;
+    let hasHolidayOff = false;
     let hasMissingWeekDutyTime = false;
+
+    let isFlagmanJob = isCrewJobFlagman(job);
+    let hasWeekResolvedWorkingTime = false;
+    let hasDrillDay = false;
 
     for (const d of weekDates) {
       const dateJob = getJobForDate ? getJobForDate(job, d) : job;
-      const row = resolveJobForDate(dateJob, d, [], null);
+      if (isCrewJobFlagman(dateJob)) {
+        isFlagmanJob = true;
+      }
+      const row = resolveJobForDate(dateJob, d, [], null, {
+        ignoreHolidays: options?.ignoreHolidays,
+      });
       if (row.status === 'RELIEF' || row.status === 'UNSCHEDULED') {
-        dailyDurations.push(null);
+        dailyOvertimeInputs.push(null);
         continue;
       }
+      if (row.status === 'HOLIDAY_OFF') {
+        hasHolidayOff = true;
+        countedDays += 1;
+        totalWorked += HOLIDAY_OFF_MINUTES;
+        const holidayOffPaid = calculatePaidHoursMinutes(HOLIDAY_OFF_MINUTES, {
+          isHoliday: true,
+          isWorking: false,
+        });
+        if (holidayOffPaid !== null) {
+          totalPaid += holidayOffPaid;
+          countedPaidDays += 1;
+        }
+        dailyOvertimeInputs.push(null);
+        continue;
+      }
+      hasAnyWorkingDay = true;
+      const isWorkingHoliday = row.status === 'HOLIDAY' || Boolean(row.holidayName);
       const offDuty = getOffDutyTime(row.assignment, {
         dayCode: row.dayCode,
-        isHoliday: row.status === 'HOLIDAY' || Boolean(row.holidayName),
+        isHoliday: Boolean(row.usesHolidayTimetable),
         role: dateJob.role,
         targetDate: row.date,
         onDuty: row.onDuty,
         notes: dateJob.notes,
       });
-      if (!hasValidDutyTime(row.onDuty) || !hasValidDutyTime(offDuty)) {
+      if (
+        !hasValidDutyTime(row.onDuty) ||
+        (offDuty !== 'Drill' && !hasValidDutyTime(offDuty))
+      ) {
         hasMissingWeekDutyTime = true;
       }
+      if (offDuty === 'Drill') {
+        hasDrillDay = true;
+      }
       const duration = calculateDurationMinutes(row.onDuty, offDuty);
-      dailyDurations.push(duration);
+      if (hasValidDutyTime(offDuty) || (duration !== null && Number.isFinite(duration))) {
+        hasWeekResolvedWorkingTime = true;
+      }
+      dailyOvertimeInputs.push({
+        durationMinutes: duration,
+        isHoliday: isWorkingHoliday,
+        isWorking: true,
+      });
       if (duration !== null && Number.isFinite(duration)) {
         countedDays += 1;
         totalWorked += duration;
-        if (duration > 480) {
+        const dayPaid = calculatePaidHoursMinutes(duration, {
+          isHoliday: isWorkingHoliday,
+          isWorking: true,
+        });
+        if (dayPaid !== null) {
+          totalPaid += dayPaid;
+          countedPaidDays += 1;
+        }
+        const dayOt = calculateDailyOvertimeMinutes(duration, {
+          isHoliday: isWorkingHoliday,
+          isWorking: true,
+        });
+        if (dayOt !== null && dayOt > 0) {
           overtimeDaysCount += 1;
+          if (isWorkingHoliday) {
+            workingHolidayDaysCount += 1;
+          }
         }
       }
     }
 
-    const overtimeMinutes = calculateWeeklyOvertimeMinutes(dailyDurations);
+    const usesFlagFallback =
+      isFlagmanJob &&
+      !hasWeekResolvedWorkingTime &&
+      !jobHasAnyWorkingDutyTime(job, getOffDutyTime, todayIso);
+    const usesDrillFallback = !usesFlagFallback && hasDrillDay;
+
+    const computedOt = calculateWeeklyOvertimeMinutes(dailyOvertimeInputs);
+    const overtimeMinutes =
+      usesFlagFallback || usesDrillFallback
+        ? null
+        : computedOt !== null
+          ? computedOt
+          : !hasAnyWorkingDay && hasHolidayOff
+            ? 0
+            : null;
+    const paidMinutes =
+      usesFlagFallback || usesDrillFallback ? null : countedPaidDays > 0 ? totalPaid : null;
 
     const workedSet = new Set<DayCode>();
     for (const rule of job.regularSchedules) {
@@ -115,20 +295,39 @@ export function computeJobWeeklyOvertimeRows(
     const hasMissingRuleOnDuty = job.regularSchedules.some((r) => !hasValidDutyTime(r.onDuty));
     const hasNoSchedules = job.regularSchedules.length === 0 && job.holidaySchedules.length === 0;
     const hasIncompleteDutyTime =
-      hasNoSchedules ||
-      !hasValidDutyTime(primaryOnDuty) ||
-      hasMissingRuleOnDuty ||
-      hasMissingWeekDutyTime;
+      !usesFlagFallback &&
+      (hasNoSchedules ||
+        !hasValidDutyTime(primaryOnDuty) ||
+        hasMissingRuleOnDuty ||
+        hasMissingWeekDutyTime);
+
+    const noNumericTotals = usesFlagFallback || usesDrillFallback;
 
     return {
       job,
+      isFlagman: isFlagmanJob,
+      usesFlagFallback,
+      usesDrillFallback,
       division: job.division === 'newark' ? 'newark' : 'hoboken',
       workingDaysLabel,
       onDuty: primaryOnDuty,
       overtimeMinutes,
-      overtimeFormatted: formatDurationMinutes(overtimeMinutes),
-      overtimeDaysCount,
-      totalWorkedMinutes: countedDays > 0 ? totalWorked : null,
+      overtimeFormatted: usesFlagFallback
+        ? 'Flag'
+        : usesDrillFallback
+          ? 'Drill'
+          : formatDurationMinutes(overtimeMinutes),
+      overtimeDecimalFormatted: noNumericTotals ? null : formatDecimalHours(overtimeMinutes),
+      paidMinutes,
+      paidFormatted: usesFlagFallback
+        ? 'Flag'
+        : usesDrillFallback
+          ? 'Drill'
+          : formatDurationMinutes(paidMinutes),
+      paidDecimalFormatted: noNumericTotals ? null : formatDecimalHours(paidMinutes),
+      overtimeDaysCount: noNumericTotals ? 0 : overtimeDaysCount,
+      workingHolidayDaysCount: noNumericTotals ? 0 : workingHolidayDaysCount,
+      totalWorkedMinutes: !noNumericTotals && countedDays > 0 ? totalWorked : null,
       hasIncompleteDutyTime,
     };
   });

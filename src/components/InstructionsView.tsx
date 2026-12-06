@@ -62,8 +62,7 @@ export const InstructionsView: React.FC = React.memo(() => {
 
           <div className="space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">
             <p>
-              If you have any complaints, you can blow me, this is a good will gesture to help out
-              all fellow Trainmen.
+              If you have any complaints, you can blow me.
             </p>
             <div className="space-y-0.5 font-mono text-xs text-slate-600 dark:text-slate-400">
               <p>Edward Kim</p>
