@@ -18,7 +18,7 @@ export const TAB_LABELS: Record<ActiveTab, string> = {
   trains: 'Trains',
   overtime: 'Overtime',
   roster: 'Roster',
-  deadhead: 'Deadhead',
+  deadhead: 'Optionals',
   stations: 'Station Codes',
   instructions: 'Instructions',
   import: 'Local Files',

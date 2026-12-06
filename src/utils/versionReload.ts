@@ -31,7 +31,7 @@ export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
 export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.9';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0';
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;

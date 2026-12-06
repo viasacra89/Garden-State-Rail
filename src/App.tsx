@@ -19,6 +19,7 @@ import { ImportExportView } from './components/ImportExportView';
 import { InstructionsView } from './components/InstructionsView';
 import { JobDetailDrawer } from './components/JobDetailDrawer';
 import { MyScheduleView } from './components/MyScheduleView';
+import { OptionalsView } from './components/OptionalsView';
 import { OvertimeDirectoryView } from './components/OvertimeDirectoryView';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { RosterView } from './components/RosterView';
@@ -1175,7 +1176,7 @@ export default function App() {
               }`}
             >
               <Route className="h-4 w-4 shrink-0" />
-              <span>Deadhead</span>
+              <span>Optionals</span>
             </button>
 
             {SHOW_STATION_CODES_TAB && (
@@ -1277,7 +1278,9 @@ export default function App() {
                   </>
                 ) : (
                   <h1 className="truncate font-semibold text-slate-900 dark:text-white">
-                    {currentTabLabel}
+                    {activeTab === 'deadhead'
+                      ? 'Optionals (Pulled from utulocal60)'
+                      : currentTabLabel}
                   </h1>
                 )}
               </div>
@@ -1402,17 +1405,7 @@ export default function App() {
 
           {visitedTabs.deadhead && (
             <div className={activeTab === 'deadhead' ? 'block' : 'hidden'}>
-              <div className="rounded-lg border border-slate-200 bg-white p-8 text-center sm:p-12 dark:border-slate-800 dark:bg-slate-900">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-                  <Route className="h-6 w-6" />
-                </div>
-                <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-white">
-                  Work in Progress
-                </h2>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Deadhead features are currently under development.
-                </p>
-              </div>
+              <OptionalsView />
             </div>
           )}
 
@@ -1485,7 +1478,7 @@ export default function App() {
               { id: 'trains' as ActiveTab, label: 'Trains', Icon: TrainFront },
               { id: 'overtime' as ActiveTab, label: 'Overtime', Icon: DollarSign },
               { id: 'roster' as ActiveTab, label: 'Roster', Icon: Users },
-              { id: 'deadhead' as ActiveTab, label: 'Deadhead', Icon: Route },
+              { id: 'deadhead' as ActiveTab, label: 'Optionals', Icon: Route },
               ...(SHOW_STATION_CODES_TAB
                 ? [{ id: 'stations' as ActiveTab, label: 'Stations', Icon: MapPin }]
                 : []),

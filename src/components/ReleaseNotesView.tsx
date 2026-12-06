@@ -9,6 +9,17 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.1.0',
+    changes: [
+      'Renamed the Deadhead tab to Optionals (with header "Optionals (Pulled from utulocal60)").',
+      'Added a built-in Mileage lookup under Optionals with searchable Origin and Destination pulldowns displaying One Way and Round Trip distances in Miles.',
+      'Added a built-in Deadhead travel-time lookup under Optionals with searchable Origin and Destination pulldowns displaying directional times in hours and minutes (e.g. 1 Hour 20 Minutes).',
+      'Added a collapsible, searchable Claim Codes reference section under Optionals covering payroll and PTO claim codes.',
+      'Updated Installed App back-button behavior so pressing Back from other tabs returns to Jobs and pressing Back from Jobs exits cleanly without a blank screen.',
+      'Fixed station code M1 (e.g. 6273M1 on GN-39 TC) to map to Montclair State Univ.',
+    ],
+  },
+  {
     version: '1.0.9',
     changes: [
       'Added effective date notifications for jobs from Bulletins not yet in effect (e.g. DO-45 TC in Bulletin 49-2026T is in effect 12/13/2026).',
@@ -120,7 +131,6 @@ export const ReleaseNotesView: React.FC<ReleaseNotesViewProps> = React.memo(({ e
           </h2>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
             <li>some station codes are still messed up</li>
-            <li>adding an easy deadhead and mileage menu</li>
           </ul>
         </section>
 

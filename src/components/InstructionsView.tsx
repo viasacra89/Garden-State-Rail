@@ -32,7 +32,7 @@ export const InstructionsView: React.FC = React.memo(() => {
               >
                 https://railcrewcompanion.com
               </a>{' '}
-              for a nicer alternative. I have no connection to it.
+              for an alternative with active support. I have no connection to it.
             </p>
           </div>
 
@@ -45,6 +45,7 @@ export const InstructionsView: React.FC = React.memo(() => {
             <p>Local storage, runs offline.</p>
             <p>No data shared, no data mined.</p>
             <p>Updates will come sporadically.</p>
+            <p>If the server ever dies, the app will still run forever, as it is run and stored on your local device</p>
             <p>Any versions of Garden State Rail that are paid are fake.</p>
           </div>
 
