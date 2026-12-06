@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   const rootDir = import.meta.dirname;
-  let version = '1.1.1a';
+  let version = '1.1.2';
   const hash = crypto.createHash('sha256');
 
   try {
@@ -39,6 +39,11 @@ function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   };
 
   try {
+    const indexHtmlPath = path.resolve(rootDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      hash.update('index.html');
+      hash.update(fs.readFileSync(indexHtmlPath));
+    }
     const files = collectFiles(srcDir).sort();
     for (const filePath of files) {
       const rel = path.relative(rootDir, filePath).replace(/\\/g, '/');
@@ -111,7 +116,7 @@ export default defineConfig(({command}) => {
         manifest: pwaManifest,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
-          globIgnores: ['**/404.html', '**/assets/aistudio/**'],
+          globIgnores: ['**/404.html', '**/assets/aistudio/**', '**/version.json'],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           cleanupOutdatedCaches: true,
@@ -120,6 +125,11 @@ export default defineConfig(({command}) => {
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            {
+              urlPattern: ({sameOrigin, url}) =>
+                sameOrigin && url.pathname.endsWith('/version.json'),
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: ({sameOrigin, request}) =>
                 sameOrigin && ['script', 'style', 'worker'].includes(request.destination),
@@ -240,6 +250,48 @@ export default defineConfig(({command}) => {
             },
           ]
         : []),
+      {
+        name: 'app-version-manifest',
+        configureServer(server: {
+          middlewares: {
+            use: (
+              fn: (
+                req: {url?: string},
+                res: {
+                  statusCode: number;
+                  setHeader: (name: string, value: string) => void;
+                  end: (body: string) => void;
+                },
+                next: () => void
+              ) => void
+            ) => void;
+          };
+        }) {
+          server.middlewares.use((req, res, next) => {
+            const pathname = (req.url || '').split('?')[0];
+            if (pathname === '/version.json' || pathname === `${base}version.json`) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+              res.end(JSON.stringify({version: appVersion, buildId: appBuildId}));
+              return;
+            }
+            next();
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.resolve(distDir, 'version.json'),
+              JSON.stringify({version: appVersion, buildId: appBuildId}, null, 2)
+            );
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds, and emits GitHub Pages helpers (.nojekyll & 404.html).

@@ -9,6 +9,13 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.1.2',
+    changes: [
+      'Updated the app icon across bookmarks, installed home-screen shortcuts, and the Garden State Rail navigation header, with the icon embedded directly into the application.',
+      'Improved automatic update checking when opening or resuming the installed app so new versions load reliably while keeping offline mode and saved local files intact.',
+    ],
+  },
+  {
     version: '1.1.1a',
     changes: [
       'UI improvements.',

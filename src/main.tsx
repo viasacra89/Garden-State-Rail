@@ -1,6 +1,11 @@
 import './utils/pwaPromptCapture';
 import { applyThemeColorPrefs, loadThemeColorPrefs } from './utils/themeColors';
 import { awaitStartupPreloadWithBudget } from './utils/startupPreload';
+import {
+  attachServiceWorkerUpdateHooks,
+  startAppUpdateListeners,
+  triggerCoordinatedReload,
+} from './utils/appUpdateCheck';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
@@ -78,65 +83,47 @@ if (import.meta.env.PROD) {
   }
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     const hadInitialController = Boolean(navigator.serviceWorker.controller);
-    let reloadingForSwUpdate = false;
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadInitialController || reloadingForSwUpdate) return;
-      try {
-        const lastReloadAt = Number(sessionStorage.getItem('gs_rail_sw_reload_at') || '0');
-        if (Date.now() - lastReloadAt < 8000) return;
-        sessionStorage.setItem('gs_rail_sw_reload_at', String(Date.now()));
-      } catch {
-        // ignore sessionStorage access errors
-      }
-      reloadingForSwUpdate = true;
-      window.location.reload();
+      if (!hadInitialController) return;
+      triggerCoordinatedReload();
     });
+
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        const legacyDevRegs = registrations.filter((reg) => {
+          const scriptUrl =
+            reg.active?.scriptURL || reg.waiting?.scriptURL || reg.installing?.scriptURL || '';
+          return scriptUrl.includes('dev-sw.js');
+        });
+        return Promise.all(legacyDevRegs.map((reg) => reg.unregister()));
+      })
+      .catch(() => {});
   }
 
   if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      try {
-        const lastReloadAt = Number(sessionStorage.getItem('gs_rail_preload_reload_at') || '0');
-        if (Date.now() - lastReloadAt < 8000) return;
-        sessionStorage.setItem('gs_rail_preload_reload_at', String(Date.now()));
-      } catch {
-        // ignore
-      }
-      window.location.reload();
+      triggerCoordinatedReload();
     });
   }
 
   registerSW({
     immediate: true,
-    onRegisteredSW(_swUrl, registration) {
-      if (!registration || typeof window === 'undefined') return;
-      let lastCheckedAt = Date.now();
-      const UPDATE_THROTTLE_MS = 10 * 60 * 1000;
-
-      const checkForUpdateIfOnline = (force = false) => {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-        const now = Date.now();
-        if (!force && now - lastCheckedAt < UPDATE_THROTTLE_MS) return;
-        lastCheckedAt = now;
-        registration.update().catch(() => {
-          // Ignore offline/network errors during background SW update checks
-        });
-      };
-
-      window.addEventListener('online', () => checkForUpdateIfOnline(true));
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          checkForUpdateIfOnline(false);
-        }
-      });
+    onNeedReload() {
+      triggerCoordinatedReload();
+    },
+    onRegisteredSW(swUrl, registration) {
+      attachServiceWorkerUpdateHooks(swUrl, registration);
     },
     onRegisterError() {
       // App continues operating with localStorage / IndexedDB in environments without SW support
     },
   });
 }
+
+startAppUpdateListeners();
 
 void startupPreloadReady.finally(() => {
   (window as Window & { __GS_RAIL_MOUNTED__?: boolean }).__GS_RAIL_MOUNTED__ = true;
