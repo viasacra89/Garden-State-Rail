@@ -398,7 +398,11 @@ export const OptionalsView: React.FC = React.memo(() => {
   };
 
   return (
-    <div className="space-y-6">
+    <div>
+      <p className="mb-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+        Pulled from utulocal60
+      </p>
+      <div className="space-y-6">
       {/* Mileage Section */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 sm:px-6 dark:border-slate-800">
@@ -572,18 +576,38 @@ export const OptionalsView: React.FC = React.memo(() => {
         </div>
 
         {/* Deadhead Time Readout */}
-        <div className="border-t border-slate-200 px-5 py-4 sm:px-6 sm:py-5 dark:border-slate-800">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+        <div className="border-t border-slate-200 dark:border-slate-800">
+          <div className="border-b border-slate-100 px-5 py-2.5 text-xs font-medium text-slate-500 sm:px-6 dark:border-slate-800/80 dark:text-slate-400">
             Deadhead Time
           </div>
-          <div
-            className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums sm:text-3xl ${
-              deadheadResult
-                ? 'text-slate-900 dark:text-white'
-                : 'text-slate-400 dark:text-slate-500'
-            }`}
-          >
-            {deadheadResult ? deadheadResult.formattedLong : '—'}
+          <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-slate-800">
+            <div className="px-5 py-4 sm:px-6 sm:py-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">One Way</div>
+              <div
+                className={`mt-1.5 font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
+                  deadheadResult
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              >
+                {deadheadResult ? deadheadResult.formattedLong : '—'}
+              </div>
+            </div>
+
+            <div className="px-5 py-4 sm:px-6 sm:py-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Round Trip
+              </div>
+              <div
+                className={`mt-1.5 font-mono text-xl font-semibold tabular-nums sm:text-2xl ${
+                  deadheadResult
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              >
+                {deadheadResult ? deadheadResult.roundTripFormattedLong : '—'}
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -678,6 +702,7 @@ export const OptionalsView: React.FC = React.memo(() => {
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 });

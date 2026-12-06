@@ -3,7 +3,6 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
-  Calendar,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -11,8 +10,8 @@ import {
   ChevronRight,
   ChevronUp,
   Flag,
+  Save,
   Search,
-  Star,
 } from 'lucide-react';
 import {
   CrewJob,
@@ -45,6 +44,7 @@ import {
   toISODate,
 } from '../utils/scheduleResolver';
 import { isCrewJobFlagman } from '../utils/crewboardParser';
+import { isoDateToUs } from '../utils/effectiveDate';
 import { jobHasAnyWorkingDutyTime } from '../utils/overtimeCalculator';
 import { DIRECTION_LABELS } from '../utils/timetableParser';
 import { resolveTrainRailLine } from '../utils/railLineColors';
@@ -105,9 +105,25 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   }, [selectedDate, todayStr]);
   const [jobPickerOpen, setJobPickerOpen] = useState(false);
   const [jobQuery, setJobQuery] = useState('');
+  const [dateCalendarOpen, setDateCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const dt = parseISODate(todayStr);
+    return { year: dt.getFullYear(), month: dt.getMonth() };
+  });
   const [expandedLegs, setExpandedLegs] = useState<Record<string, boolean>>({});
   const [regularScheduleOpen, setRegularScheduleOpen] = useState(false);
   const [holidayScheduleOpen, setHolidayScheduleOpen] = useState(false);
+
+  React.useEffect(() => {
+    if (!dateCalendarOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDateCalendarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [dateCalendarOpen]);
 
   React.useEffect(() => {
     if (allJobs.length === 0 || !myJob) {
@@ -119,6 +135,8 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
   React.useEffect(() => {
     setExpandedLegs({});
+    setJobPickerOpen(false);
+    setJobQuery('');
   }, [myJob?.id]);
 
   const filteredPickerJobs = useMemo(() => {
@@ -636,10 +654,6 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     [isDailyWorkingFlagman, resolvedPaidMinutes]
   );
 
-  const pinnedMyJob = useMemo(
-    () => (pinnedMyJobId ? allJobs.find((j) => j.id === pinnedMyJobId) || null : null),
-    [allJobs, pinnedMyJobId]
-  );
   const isPinnedMyJob = Boolean(myJob && pinnedMyJobId === myJob.id);
 
   const activeJobDivisionLabel = myJob
@@ -668,33 +682,202 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     </div>
   );
 
-  const myJobButton = (
-    <button
-      type="button"
-      disabled={!pinnedMyJob}
-      onClick={() => {
-        if (!pinnedMyJob) return;
-        const targetDiv: DivisionId = pinnedMyJob.division === 'newark' ? 'newark' : 'hoboken';
-        onSelectMyJob(pinnedMyJob.id, targetDiv);
-        setJobPickerOpen(false);
-        setJobQuery('');
-      }}
-      title={
-        pinnedMyJob
-          ? `Go to My Job (${pinnedMyJob.symbol} ${pinnedMyJob.role})`
-          : 'No saved My Job yet — use Save Job to save one'
-      }
-      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md border px-3.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:min-h-0 ${
-        !pinnedMyJob
-          ? 'border-slate-300 bg-white text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-500'
-          : isPinnedMyJob
-            ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+  const formattedSelectedDate = useMemo(
+    () => isoDateToUs(selectedDate) || selectedDate,
+    [selectedDate]
+  );
+
+  const calendarMonthLabel = useMemo(
+    () =>
+      new Date(calendarMonth.year, calendarMonth.month, 1).toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+      }),
+    [calendarMonth]
+  );
+
+  const calendarGridDays = useMemo(() => {
+    const firstOfMonth = new Date(calendarMonth.year, calendarMonth.month, 1);
+    const startOffset = firstOfMonth.getDay();
+    const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+    const cellCount = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+    const cells: Array<{ iso: string; dayNum: number; inCurrentMonth: boolean }> = [];
+    for (let i = 0; i < cellCount; i += 1) {
+      const cellDate = new Date(calendarMonth.year, calendarMonth.month, 1 - startOffset + i);
+      cells.push({
+        iso: toISODate(cellDate),
+        dayNum: cellDate.getDate(),
+        inCurrentMonth:
+          cellDate.getMonth() === calendarMonth.month &&
+          cellDate.getFullYear() === calendarMonth.year,
+      });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const shiftCalendarMonth = (delta: number) => {
+    setCalendarMonth((prev) => {
+      const next = new Date(prev.year, prev.month + delta, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
+  };
+
+  const dateControlBar = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        aria-pressed={selectedDate === todayStr}
+        onClick={() => {
+          setSelectedDate(todayStr);
+          setDateCalendarOpen(false);
+        }}
+        className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
+          selectedDate === todayStr
+            ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
-      }`}
-    >
-      <Star className={`h-4 w-4 ${isPinnedMyJob ? 'fill-current' : ''}`} />
-      My Job
-    </button>
+        }`}
+      >
+        Today
+      </button>
+
+      <div className="relative flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedDate(addDays(selectedDate, -1));
+            setDateCalendarOpen(false);
+          }}
+          aria-label="Previous day"
+          className="flex h-11 w-10 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setJobPickerOpen(false);
+            setDateCalendarOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                const dt = parseISODate(selectedDate);
+                setCalendarMonth({ year: dt.getFullYear(), month: dt.getMonth() });
+              }
+              return next;
+            });
+          }}
+          aria-haspopup="dialog"
+          aria-expanded={dateCalendarOpen}
+          aria-label={`Select schedule date (${formattedSelectedDate})`}
+          className="flex h-11 min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-3 font-mono text-base font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:h-10 sm:text-xs"
+        >
+          {formattedSelectedDate}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedDate(addDays(selectedDate, 1));
+            setDateCalendarOpen(false);
+          }}
+          aria-label="Next day"
+          className="flex h-11 w-10 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+
+        {dateCalendarOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-20"
+              onClick={() => setDateCalendarOpen(false)}
+            />
+            <div
+              role="dialog"
+              aria-label="Choose schedule date"
+              className="absolute left-0 top-12 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white p-3 shadow-lg sm:left-auto sm:right-0 dark:border-slate-700 dark:bg-slate-900"
+            >
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(-1)}
+                  aria-label="Previous month"
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {calendarMonthLabel}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(1)}
+                  aria-label="Next month"
+                  className="flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((wd) => (
+                  <div key={wd} className="py-1">
+                    {wd}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-7 gap-0.5">
+                {calendarGridDays.map((cell) => {
+                  const isSelected = cell.iso === selectedDate;
+                  const isToday = cell.iso === todayStr;
+                  return (
+                    <button
+                      key={cell.iso}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(cell.iso);
+                        setDateCalendarOpen(false);
+                      }}
+                      aria-pressed={isSelected}
+                      className={`flex h-9 items-center justify-center rounded-md font-mono text-xs tabular-nums transition-colors ${
+                        isSelected
+                          ? 'bg-blue-600 font-semibold text-white hover:bg-blue-700'
+                          : isToday
+                            ? 'font-semibold text-blue-600 ring-1 ring-inset ring-blue-500 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
+                            : cell.inCurrentMonth
+                              ? 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                              : 'text-slate-300 hover:bg-slate-50 dark:text-slate-600 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      {cell.dayNum}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDate(todayStr);
+                    setDateCalendarOpen(false);
+                  }}
+                  className="rounded px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDateCalendarOpen(false)}
+                  className="rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
   );
 
   if (!myJob || !resolvedToday) {
@@ -721,10 +904,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setJobPickerOpen((o) => !o)}
+                onClick={() => {
+                  setDateCalendarOpen(false);
+                  setJobPickerOpen((o) => !o);
+                }}
                 className="flex min-h-[44px] max-w-full items-center gap-3 rounded-md border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-500 transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 dark:hover:border-slate-600 sm:h-10 sm:min-h-0"
               >
-                <span className="font-mono font-semibold text-slate-400 dark:text-slate-500">
+                <span className="text-slate-400 dark:text-slate-500">
                   No Job Loaded
                 </span>
                 <Search className="ml-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -771,6 +957,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       ) : (
                         filteredPickerJobs.map((j) => {
                           const jobDiv: DivisionId = j.division === 'newark' ? 'newark' : 'hoboken';
+                          const pickerPending = getPendingEffectiveDateInfo(j, todayStr);
                           return (
                             <button
                               key={j.id}
@@ -780,33 +967,42 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                 setJobPickerOpen(false);
                                 setJobQuery('');
                               }}
-                              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                              className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm leading-snug">
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
                                     {j.symbol}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500">
+                                  <span className="text-slate-400">·</span>
+                                  <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
                                     {j.role}
                                     {isCrewJobFlagman(j) && (
                                       <Flag
-                                        className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                        className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
                                         aria-label="Flagman"
                                       />
                                     )}
                                   </span>
-                                  <span className="text-xs text-slate-400">·</span>
-                                  <span className="truncate text-xs text-slate-500">{j.terminal}</span>
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  <span className="text-slate-400">·</span>
+                                  <span className="truncate text-slate-600 dark:text-slate-400">
+                                    {j.terminal}
+                                  </span>
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                     {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
                                   </span>
+                                  {pickerPending.isPending && (
+                                    <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
+                                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                                      {pickerPending.shortLabel}
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                                <div className="mt-1 truncate text-xs tabular-nums text-slate-500 dark:text-slate-400">
                                   {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
                                 </div>
                               </div>
-                              <span className="ml-2 shrink-0 font-mono text-xs text-slate-500">
+                              <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
                                 {formatHosType(j.regularSchedules[0]?.hos, j.fraHosType)}
                               </span>
                             </button>
@@ -825,57 +1021,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               title="Load a Crew Board source to save a job"
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-400 opacity-60 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-500 sm:h-10 sm:min-h-0"
             >
-              <Star className="h-4 w-4" />
+              <Save className="h-4 w-4" />
               Save Job
             </button>
-
-            {myJobButton}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-pressed={selectedDate === todayStr}
-              onClick={() => setSelectedDate(todayStr)}
-              className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                selectedDate === todayStr
-                  ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
-              }`}
-            >
-              Today
-            </button>
-
-            <div className="flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
-              <button
-                type="button"
-                onClick={() => setSelectedDate(addDays(selectedDate, -1))}
-                aria-label="Previous day"
-                className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <div className="relative flex min-w-0 items-center border-x border-slate-200 px-2.5 dark:border-slate-800">
-                <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => {
-                    if (e.target.value) setSelectedDate(e.target.value);
-                  }}
-                  className="h-11 min-w-0 bg-transparent font-mono text-base font-medium text-slate-900 outline-none dark:text-slate-100 sm:h-9 sm:text-xs"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-                aria-label="Next day"
-                className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
+          {dateControlBar}
         </div>
 
         {divisionBanner}
@@ -1374,18 +1525,21 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           <div className="relative">
             <button
               type="button"
-              onClick={() => setJobPickerOpen((o) => !o)}
-              className="flex min-h-[44px] max-w-full items-center gap-2.5 rounded-md border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-900 transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:border-slate-600 sm:h-10 sm:min-h-0 sm:gap-3"
+              onClick={() => {
+                setDateCalendarOpen(false);
+                setJobPickerOpen((o) => !o);
+              }}
+              className="flex min-h-[44px] max-w-full items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 text-left text-sm font-medium text-slate-900 transition-colors hover:border-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:border-slate-600 sm:h-10 sm:min-h-0"
             >
-              <span className="shrink-0 font-mono font-semibold text-blue-700 dark:text-blue-400">
+              <span className="shrink-0 font-semibold text-blue-700 dark:text-blue-400">
                 {myJob.symbol}
               </span>
               <span className="text-slate-400">·</span>
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-slate-700 dark:text-slate-300">
+              <span className="inline-flex shrink-0 items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
                 {myJob.role}
                 {isCrewJobFlagman(myJob) && (
                   <Flag
-                    className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                    className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
                     aria-label="Flagman"
                   />
                 )}
@@ -1416,7 +1570,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   </div>
                   <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredPickerJobs.length === 0 ? (
-                      <div className="p-4 text-center text-xs text-slate-500">
+                      <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                         No matching jobs found.
                       </div>
                     ) : (
@@ -1432,41 +1586,44 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             setJobPickerOpen(false);
                             setJobQuery('');
                           }}
-                          className={`flex w-full items-center justify-between px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
+                          className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
                             j.id === myJob.id ? 'bg-blue-50/70 dark:bg-blue-950/40' : ''
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm leading-snug">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
                                 {j.symbol}
                               </span>
-                              <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-500">
+                              <span className="text-slate-400">·</span>
+                              <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
                                 {j.role}
                                 {isCrewJobFlagman(j) && (
                                   <Flag
-                                    className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                    className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
                                     aria-label="Flagman"
                                   />
                                 )}
                               </span>
-                              <span className="text-xs text-slate-400">·</span>
-                              <span className="truncate text-xs text-slate-500">{j.terminal}</span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              <span className="text-slate-400">·</span>
+                              <span className="truncate text-slate-600 dark:text-slate-400">
+                                {j.terminal}
+                              </span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                 {jobDiv === 'newark' ? 'Newark' : 'Hoboken'}
                               </span>
                               {pickerPending.isPending && (
-                                <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
+                                <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
                                   <AlertTriangle className="h-3 w-3 shrink-0" />
                                   {pickerPending.shortLabel}
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                            <div className="mt-1 truncate text-xs tabular-nums text-slate-500 dark:text-slate-400">
                               {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
                             </div>
                           </div>
-                          <span className="ml-2 shrink-0 font-mono text-xs text-slate-500">
+                          <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
                             {formatHosType(j.regularSchedules[0]?.hos, j.fraHosType)}
                           </span>
                         </button>
@@ -1489,58 +1646,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
-            <Star className={`h-4 w-4 ${isPinnedMyJob ? 'fill-current' : ''}`} />
+            <Save className="h-4 w-4" />
             Save Job
           </button>
-
-          {myJobButton}
         </div>
 
         {/* Date Picker */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            aria-pressed={selectedDate === todayStr}
-            onClick={() => setSelectedDate(todayStr)}
-            className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
-              selectedDate === todayStr
-                ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
-                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            Today
-          </button>
-
-          <div className="flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
-            <button
-              type="button"
-              onClick={() => setSelectedDate(addDays(selectedDate, -1))}
-              aria-label="Previous day"
-              className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <div className="relative flex min-w-0 items-center border-x border-slate-200 px-2.5 dark:border-slate-800">
-              <Calendar className="mr-2 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  if (e.target.value) setSelectedDate(e.target.value);
-                }}
-                className="h-11 min-w-0 bg-transparent font-mono text-base font-medium text-slate-900 outline-none dark:text-slate-100 sm:h-9 sm:text-xs"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-              aria-label="Next day"
-              className="flex h-11 w-10 items-center justify-center text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+        {dateControlBar}
       </div>
 
       {divisionBanner}

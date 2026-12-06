@@ -9,6 +9,12 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.1.1a',
+    changes: [
+      'UI improvements.',
+    ],
+  },
+  {
     version: '1.1.1',
     changes: [
       'Kept only the Active Crew Board, Active Employee Schedule, and current/upcoming Bulletins in the database and schedule pool; older Bulletins, Crew Boards, and Employee Schedules prior to the Active Crew Board date are marked "Inactive" in Local Files without loading into the database, while future-dated uploads stage as "Scheduled" until their effective date.',

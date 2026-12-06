@@ -7,6 +7,8 @@ export interface DeadheadLookupResult {
   hours: number;
   minutes: number;
   formattedLong: string;
+  roundTripMinutes: number;
+  roundTripFormattedLong: string;
 }
 
 /**
@@ -108,6 +110,8 @@ export function lookupDeadheadTime(
   const mins = DEADHEAD_MINUTES_MATRIX[fromName][toIdx];
   if (mins === null || mins === undefined) return null;
 
+  const roundTripMins = mins * 2;
+
   return {
     origin: fromName,
     destination: toName,
@@ -115,6 +119,8 @@ export function lookupDeadheadTime(
     hours: Math.floor(mins / 60),
     minutes: mins % 60,
     formattedLong: formatDeadheadDuration(mins),
+    roundTripMinutes: roundTripMins,
+    roundTripFormattedLong: formatDeadheadDuration(roundTripMins),
   };
 }
 

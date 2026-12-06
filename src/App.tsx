@@ -1396,12 +1396,45 @@ export default function App() {
               >
                 <Menu className="h-5 w-5" />
               </button>
-              <div className="flex min-w-0 items-center gap-2 text-sm">
+              <div className="flex min-w-0 items-center gap-2.5 text-sm">
                 <h1 className="truncate font-semibold text-slate-900 dark:text-white">
                   {activeTab === 'deadhead'
                     ? 'Optionals (Pulled from utulocal60)'
                     : currentTabLabel}
                 </h1>
+                {activeTab === 'schedule' && (
+                  <button
+                    type="button"
+                    disabled={!store.pinnedMyJob}
+                    onClick={() => {
+                      if (!store.pinnedMyJob) return;
+                      const targetDiv: DivisionId =
+                        store.pinnedMyJob.division === 'newark' ? 'newark' : 'hoboken';
+                      handleSelectMyJob(store.pinnedMyJob.id, targetDiv);
+                    }}
+                    title={
+                      store.pinnedMyJob
+                        ? `Go to My Job (${store.pinnedMyJob.symbol} ${store.pinnedMyJob.role})`
+                        : 'No saved My Job yet — use Save Job to save one'
+                    }
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:h-9 sm:px-3 sm:text-sm ${
+                      !store.pinnedMyJob
+                        ? 'border-slate-300 bg-white text-slate-400 opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-500'
+                        : store.activeJob?.id === store.pinnedMyJob.id
+                          ? 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
+                        store.pinnedMyJob && store.activeJob?.id === store.pinnedMyJob.id
+                          ? 'fill-current'
+                          : ''
+                      }`}
+                    />
+                    <span>My Job</span>
+                  </button>
+                )}
               </div>
             </div>
 
