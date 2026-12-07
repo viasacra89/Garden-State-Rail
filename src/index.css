@@ -14,11 +14,13 @@
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
+    overflow-x: hidden;
     overflow-x: clip;
   }
 
   body {
     overscroll-behavior-y: none;
+    overflow-x: hidden;
     overflow-x: clip;
   }
 
@@ -86,6 +88,7 @@
   }
 
   :where(:root:not(.dark)) .bg-white\/95 {
+    background-color: var(--surface-card, #ffffff);
     background-color: color-mix(in srgb, var(--surface-card, #ffffff) 95%, transparent);
   }
 }

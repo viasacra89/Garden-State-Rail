@@ -57,6 +57,7 @@ export interface OvertimeHolidayWeekOption {
 
 export interface OvertimeViewState {
   search: string;
+  terminalFilter: string;
   scheduleMode: OvertimeScheduleMode;
   weekStartIso: string | null;
   sortDirection: 'desc' | 'asc';
@@ -66,6 +67,7 @@ export interface OvertimeViewState {
 
 export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   search: '',
+  terminalFilter: '',
   scheduleMode: 'normal',
   weekStartIso: null,
   sortDirection: 'desc',

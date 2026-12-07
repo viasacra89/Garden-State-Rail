@@ -14,6 +14,7 @@ import {
   splitAssignmentTasks,
 } from '../utils/scheduleResolver';
 import { isCrewJobFlagman } from '../utils/crewboardParser';
+import { useTimeFormat } from '../contexts/TimeFormatContext';
 import { TrainStopsPanel } from './TrainStopsPanel';
 
 interface JobDetailDrawerProps {
@@ -42,6 +43,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
   onViewInSchedule,
   onSelectJobDetail,
 }) => {
+  const { formatTime } = useTimeFormat();
   const [inspectedTrain, setInspectedTrain] = useState<{
     rawCode: string;
     service: TrainServiceType;
@@ -276,7 +278,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                             : 'text-slate-900 dark:text-white'
                         }`}
                       >
-                        {r.onDuty || '—'}
+                        {formatTime(r.onDuty) || '—'}
                       </td>
                       <td
                         className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
@@ -287,7 +289,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                               : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {rowOffDuty || '—'}
+                        {formatTime(rowOffDuty) || '—'}
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                         {rowTotalHours}
@@ -498,7 +500,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                                 : 'text-slate-900 dark:text-white'
                             }`}
                           >
-                            {h.onDuty || '—'}
+                            {formatTime(h.onDuty) || '—'}
                           </td>
                           <td
                             className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
@@ -509,7 +511,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                                   : 'text-slate-700 dark:text-slate-300'
                             }`}
                           >
-                            {rowOffDuty || '—'}
+                            {formatTime(rowOffDuty) || '—'}
                           </td>
                           <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                             {rowTotalHours}

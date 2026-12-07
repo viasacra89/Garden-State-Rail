@@ -21,7 +21,7 @@ export const TAB_LABELS: Record<ActiveTab, string> = {
   deadhead: 'Optionals',
   stations: 'Station Codes',
   instructions: 'Instructions',
-  import: 'Local Files',
+  import: 'Config',
 };
 
 export interface AppUiSnapshot {

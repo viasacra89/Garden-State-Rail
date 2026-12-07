@@ -50,7 +50,7 @@ export const InstructionsView: React.FC = React.memo(() => {
           </div>
 
           <div className="space-y-1.5 border-t border-slate-200 pt-6 dark:border-slate-800">
-            <p>Users must add the files in Local Files.</p>
+            <p>Users must add the files in Config.</p>
             <p>Enable persistent storage for faster loading times.</p>
             <p>Data is NOT PROVIDED, as that would potentially violate guidelines.</p>
             <p>

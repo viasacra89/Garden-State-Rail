@@ -22,6 +22,7 @@ import { isCrewJobFlagman } from '../utils/crewboardParser';
 import { DIRECTION_LABELS, STOP_PREFIX_LEGEND } from '../utils/timetableParser';
 import { resolveTrainRailLine } from '../utils/railLineColors';
 import { findJobsWorkingTrain } from '../utils/trainJobMatcher';
+import { useTimeFormat } from '../contexts/TimeFormatContext';
 
 const PREFIX_MAP = new Map(STOP_PREFIX_LEGEND.map((item) => [item.code, item]));
 
@@ -68,6 +69,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
   onSelectJobDetail,
   compact = false,
 }) => {
+  const { formatTime, formatTextTimes } = useTimeFormat();
   const [showAllTimingPoints, setShowAllTimingPoints] = useState(false);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
 
@@ -244,7 +246,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
                 </div>
 
                 <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                  {match.scheduleContext}
+                  {formatTextTimes(match.scheduleContext)}
                 </div>
               </button>
             ))}
@@ -293,12 +295,12 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
               <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-sm font-semibold text-slate-900 dark:text-white">
                 <span>{yardMove.departLocation}</span>
                 <span className="text-xs font-normal text-slate-500">
-                  ({yardMove.departTime || '—'})
+                  ({formatTime(yardMove.departTime) || '—'})
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
                 <span>{yardMove.arriveLocation}</span>
                 <span className="text-xs font-normal text-slate-500">
-                  ({yardMove.arriveTime || '—'})
+                  ({formatTime(yardMove.arriveTime) || '—'})
                 </span>
               </div>
             </div>
@@ -314,7 +316,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
                   </span>
                   {yardMove.fromTrainArrival && (
                     <span className="ml-1 font-mono tabular-nums text-slate-500">
-                      (Arr {yardMove.fromTrainArrival})
+                      (Arr {formatTime(yardMove.fromTrainArrival)})
                     </span>
                   )}
                 </div>
@@ -327,7 +329,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
                   </span>
                   {yardMove.toTrainDeparture && (
                     <span className="ml-1 font-mono tabular-nums text-slate-500">
-                      (Dep {yardMove.toTrainDeparture})
+                      (Dep {formatTime(yardMove.toTrainDeparture)})
                     </span>
                   )}
                 </div>
@@ -411,12 +413,12 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-900 dark:text-white">
             <span>{activeTrain.origin}</span>
             <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {activeTrain.departTime}
+              {formatTime(activeTrain.departTime)}
             </span>
             <ArrowRight className="h-3 w-3 text-slate-400" />
             <span>{activeTrain.destination}</span>
             <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {activeTrain.arriveTime}
+              {formatTime(activeTrain.arriveTime)}
             </span>
           </div>
 
@@ -439,7 +441,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
               {allVariants.map((v, idx) => (
                 <option key={v.id} value={v.id}>
                   {v.service === 'WEEKDAY' ? 'Mon–Fri' : 'Sat/Sun/Hol'}
-                  {allVariants.length > 1 ? ` · Dep ${v.departTime}` : ''}
+                  {allVariants.length > 1 ? ` · Dep ${formatTime(v.departTime)}` : ''}
                   {v.footnotes[0] ? ` (v${idx + 1})` : ''}
                 </option>
               ))}
@@ -579,7 +581,7 @@ export const TrainStopsPanel: React.FC<TrainStopsPanelProps> = ({
                   <td className="whitespace-nowrap px-4 py-1.5 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                     <span className="inline-flex items-center justify-end gap-1">
                       {isTerminal && <Clock className="h-3 w-3 text-slate-400" />}
-                      {stop.time}
+                      {formatTime(stop.time)}
                     </span>
                   </td>
                 </tr>

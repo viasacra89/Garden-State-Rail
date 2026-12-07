@@ -233,7 +233,7 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
                   No Roster loaded
                 </p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Upload a Roster file in Local Files to search by Rank, Name, or Employee Number.
+                  Upload a Roster file in Config to search by Rank, Name, or Employee Number.
                 </p>
                 {onOpenImport && (
                   <button
@@ -241,7 +241,7 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
                     onClick={onOpenImport}
                     className="mt-4 inline-flex h-9 items-center rounded-md bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800"
                   >
-                    Go to Local Files
+                    Go to Config
                   </button>
                 )}
               </>

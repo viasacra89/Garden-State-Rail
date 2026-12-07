@@ -24,6 +24,7 @@ function postSkipWaiting(worker: ServiceWorker | null | undefined): void {
 
 export function triggerCoordinatedReload(): void {
   if (typeof window === 'undefined' || reloadingForUpdate) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     const lastReloadAt = Number(sessionStorage.getItem(SW_RELOAD_GUARD_KEY) || '0');
     if (Date.now() - lastReloadAt < RELOAD_COOLDOWN_MS) return;
@@ -207,6 +208,8 @@ export function checkForAppUpdate(options?: { force?: boolean }): Promise<void> 
         return;
       }
 
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
       if ('serviceWorker' in navigator) {
         const reg = activeRegistration || (await navigator.serviceWorker.getRegistration().catch(() => undefined));
         if (reg) {
@@ -215,10 +218,12 @@ export function checkForAppUpdate(options?: { force?: boolean }): Promise<void> 
             await waitForInstallingOrWaiting(reg, 2500);
           }
           if (reloadingForUpdate) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
           // If an outdated SW still controls the page despite a newer build on the server,
           // unregister it and clear HTTP caches (IndexedDB/localStorage stay untouched) before reloading.
           await reg.unregister().catch(() => {});
         }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         await clearServiceWorkerCachesOnly();
       }
 

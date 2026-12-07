@@ -1512,7 +1512,11 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     (async () => {
       try {
         const stored = (await awaitPreloadedCrewBoard()) as LegacyPooledCrewBoardDatabase | null;
-        if (cancelled || mutationSeqRef.current !== loadSeq) return;
+        if (cancelled) return;
+        if (mutationSeqRef.current !== loadSeq) {
+          setIsLoading(false);
+          return;
+        }
         if (hasHydratedIdbRef.current) {
           setIsLoading(false);
           return;
@@ -2266,19 +2270,35 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const removeSourceFile = useCallback((source: DivisionId, fileId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('crewboard', fileId, source));
+    const divisionNowEmpty =
+      pooledDbRef.current.files[source].filter((f) => f.id !== fileId).length === 0;
     setPooledDb((prev) => {
+      const remainingSourceFiles = prev.files[source].filter((f) => f.id !== fileId);
       const next = {
         ...prev,
         schemaVersion: CREWBOARD_SCHEMA_VERSION,
         files: {
           ...prev.files,
-          [source]: prev.files[source].filter((f) => f.id !== fileId),
+          [source]: remainingSourceFiles,
         },
       };
       pooledDbRef.current = next;
       return next;
     });
+    if (divisionNowEmpty) {
+      setSelectedJobByDivision((prev) => ({
+        ...prev,
+        [source]: '',
+      }));
+      setPinnedMyJobId((prev) => {
+        if (!prev) return null;
+        const belongsToSource =
+          source === 'hoboken' ? !prev.startsWith('newark__') : prev.startsWith('newark__');
+        return belongsToSource ? null : prev;
+      });
+    }
   }, []);
 
   const removeScheduledSourceFile = useCallback((source: DivisionId, fileId: string) => {
@@ -2385,12 +2405,17 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const removeBulletin = useCallback((bulletinId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('bulletin', bulletinId));
-    setPooledDb((prev) => ({
-      ...prev,
-      schemaVersion: CREWBOARD_SCHEMA_VERSION,
-      bulletins: prev.bulletins.filter((b) => b.id !== bulletinId),
-    }));
+    setPooledDb((prev) => {
+      const next = {
+        ...prev,
+        schemaVersion: CREWBOARD_SCHEMA_VERSION,
+        bulletins: prev.bulletins.filter((b) => b.id !== bulletinId),
+      };
+      pooledDbRef.current = next;
+      return next;
+    });
   }, []);
 
   const markBulletinFilenameIfInactive = useCallback(
@@ -2491,6 +2516,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const clearSource = useCallback((source: DivisionId) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     void deleteRawSourceFilesByPrefix(`crewboard:${source}:`);
     void deleteRawSourceFilesByPrefix(`scheduled_crewboard:${source}:`);
     setPooledDb((prev) => {
@@ -2530,6 +2556,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   const clearAllSources = useCallback(() => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     lastPersistedDbRef.current = EMPTY_POOLED_DB;
     persistPooledDbSnapshot(EMPTY_POOLED_DB);
     void deleteRawSourceFilesByPrefix('crewboard:');

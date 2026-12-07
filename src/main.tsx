@@ -10,6 +10,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { TimeFormatProvider } from './contexts/TimeFormatContext';
 import './index.css';
 
 applyThemeColorPrefs(loadThemeColorPrefs());
@@ -129,7 +130,9 @@ void startupPreloadReady.finally(() => {
   (window as Window & { __GS_RAIL_MOUNTED__?: boolean }).__GS_RAIL_MOUNTED__ = true;
   createRoot(document.getElementById('root')!).render(
     <RootErrorBoundary>
-      <App />
+      <TimeFormatProvider>
+        <App />
+      </TimeFormatProvider>
     </RootErrorBoundary>
   );
 });

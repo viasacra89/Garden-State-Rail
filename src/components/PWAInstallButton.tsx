@@ -65,7 +65,7 @@ export const PWAInstallButton: React.FC = () => {
               aria-modal="true"
               aria-labelledby="pwa-install-guide-title"
               onClick={(e) => e.stopPropagation()}
-              className="pb-safe-modal max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-6"
+              className="pb-safe-modal max-h-[90vh] max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-6"
             >
               <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden" />
 

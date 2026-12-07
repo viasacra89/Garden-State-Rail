@@ -49,6 +49,8 @@ import { jobHasAnyWorkingDutyTime } from '../utils/overtimeCalculator';
 import { DIRECTION_LABELS } from '../utils/timetableParser';
 import { resolveTrainRailLine } from '../utils/railLineColors';
 import { findJobsWorkingTrain } from '../utils/trainJobMatcher';
+import { formatDisplayTime } from '../utils/timeFormat';
+import { useTimeFormat } from '../contexts/TimeFormatContext';
 import { TrainStopsPanel } from './TrainStopsPanel';
 
 interface MyScheduleViewProps {
@@ -87,6 +89,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   getJobForDate,
   isLoading,
 }) => {
+  const { formatTime } = useTimeFormat();
   const todayStr = useMemo(() => toISODate(new Date()), []);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
 
@@ -129,7 +132,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     if (allJobs.length === 0 || !myJob) {
       setJobPickerOpen(false);
       setJobQuery('');
+      setDateCalendarOpen(false);
       setExpandedLegs({});
+      setRegularScheduleOpen(false);
+      setHolidayScheduleOpen(false);
     }
   }, [allJobs.length, myJob]);
 
@@ -198,14 +204,19 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         isMatch = j.regularSchedules.some((r) => {
           const assignCompact = normalizeCompact(r.assignment);
           const assignFlex = normalizeFlexible(r.assignment);
+          const onDuty24 = formatDisplayTime(r.onDuty, '24h');
           const dutyCompact = normalizeCompact(r.onDuty);
           const dutyFlex = normalizeFlexible(r.onDuty);
+          const duty24Compact = normalizeCompact(onDuty24);
+          const duty24Flex = normalizeFlexible(onDuty24);
           const hosCompact = normalizeCompact(formatHosType(r.hos, j.fraHosType));
           return (
             r.assignment.toLowerCase().includes(q) ||
             matchesField(assignCompact, assignFlex, qCompact, qFlex) ||
             r.onDuty.toLowerCase().includes(q) ||
+            onDuty24.toLowerCase().includes(q) ||
             matchesField(dutyCompact, dutyFlex, qCompact, qFlex) ||
+            matchesField(duty24Compact, duty24Flex, qCompact, qFlex) ||
             (hosCompact.length > 0 && hosCompact === qCompact)
           );
         });
@@ -232,7 +243,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           termCompact,
           ...j.regularSchedules.map(
             (r) =>
-              `${normalizeCompact(r.onDuty)} ${normalizeCompact(r.assignment)} ${normalizeCompact(formatHosType(r.hos, j.fraHosType))}`
+              `${normalizeCompact(r.onDuty)} ${normalizeCompact(formatDisplayTime(r.onDuty, '24h'))} ${normalizeCompact(r.assignment)} ${normalizeCompact(formatHosType(r.hos, j.fraHosType))}`
           ),
           ...j.holidaySchedules.map(
             (h) => `${normalizeCompact(h.holiday)} ${normalizeCompact(h.assignment)}`
@@ -246,7 +257,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           termFlex,
           ...j.regularSchedules.map(
             (r) =>
-              `${normalizeFlexible(r.onDuty)} ${normalizeFlexible(r.assignment)} ${normalizeFlexible(formatHosType(r.hos, j.fraHosType))}`
+              `${normalizeFlexible(r.onDuty)} ${normalizeFlexible(formatDisplayTime(r.onDuty, '24h'))} ${normalizeFlexible(r.assignment)} ${normalizeFlexible(formatHosType(r.hos, j.fraHosType))}`
           ),
           ...j.holidaySchedules.map(
             (h) => `${normalizeFlexible(h.holiday)} ${normalizeFlexible(h.assignment)}`
@@ -950,7 +961,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                               }}
                               className="mt-2.5 inline-flex h-8 items-center rounded-md bg-blue-700 px-3 text-xs font-medium text-white hover:bg-blue-800"
                             >
-                              Go to Local Files
+                              Go to Config
                             </button>
                           )}
                         </div>
@@ -999,7 +1010,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   )}
                                 </div>
                                 <div className="mt-1 truncate text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                                  {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
+                                  {formatTime(j.regularSchedules[0]?.onDuty) || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
                                 </div>
                               </div>
                               <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
@@ -1115,7 +1126,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             </h3>
             <div className="mt-2 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Upload a Crew Board PDF or Word file in Local Files to populate jobs and daily
+                Upload a Crew Board PDF or Word file in Config to populate jobs and daily
                 assignments.
               </p>
               <button
@@ -1123,7 +1134,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 onClick={onOpenImport}
                 className="inline-flex h-9 shrink-0 items-center rounded-md bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800 whitespace-nowrap"
               >
-                Go to Local Files
+                Go to Config
               </button>
             </div>
           </div>
@@ -1620,7 +1631,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                               )}
                             </div>
                             <div className="mt-1 truncate text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                              {j.regularSchedules[0]?.onDuty || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
+                              {formatTime(j.regularSchedules[0]?.onDuty) || '—'} · {j.regularSchedules[0]?.assignment || 'No assignment'}
                             </div>
                           </div>
                           <span className="shrink-0 text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
@@ -1715,7 +1726,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   : 'text-slate-900 dark:text-white'
               }`}
             >
-              {resolvedToday.onDuty || '—'}
+              {formatTime(resolvedToday.onDuty) || '—'}
             </div>
           </div>
           <div className="px-4 py-4">
@@ -1729,7 +1740,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     : 'text-slate-900 dark:text-white'
               }`}
             >
-              {resolvedOffDuty || '—'}
+              {formatTime(resolvedOffDuty) || '—'}
             </div>
           </div>
           <div className="px-4 py-4">
@@ -1887,12 +1898,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium text-slate-900 dark:text-slate-100">
                                     <span>{lookup.train.origin}</span>
                                     <span className="font-mono tabular-nums text-slate-500">
-                                      {lookup.train.departTime}
+                                      {formatTime(lookup.train.departTime)}
                                     </span>
                                     <ArrowRight className="h-3 w-3 text-slate-400" />
                                     <span>{lookup.train.destination}</span>
                                     <span className="font-mono tabular-nums text-slate-500">
-                                      {lookup.train.arriveTime}
+                                      {formatTime(lookup.train.arriveTime)}
                                     </span>
                                   </div>
                                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1910,12 +1921,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium text-slate-900 dark:text-slate-100">
                                     <span>{lookup.yardMove.departLocation}</span>
                                     <span className="font-mono tabular-nums text-slate-500">
-                                      {lookup.yardMove.departTime}
+                                      {formatTime(lookup.yardMove.departTime)}
                                     </span>
                                     <ArrowRight className="h-3 w-3 text-slate-400" />
                                     <span>{lookup.yardMove.arriveLocation}</span>
                                     <span className="font-mono tabular-nums text-slate-500">
-                                      {lookup.yardMove.arriveTime}
+                                      {formatTime(lookup.yardMove.arriveTime)}
                                     </span>
                                   </div>
                                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -2175,7 +2186,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                           : 'text-slate-900 dark:text-white'
                       }`}
                     >
-                      {row.onDuty || '—'}
+                      {formatTime(row.onDuty) || '—'}
                     </td>
                     <td
                       className={`whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums ${
@@ -2186,7 +2197,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
-                      {rowOffDuty || '—'}
+                      {formatTime(rowOffDuty) || '—'}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
                       {rowTotalHours}
@@ -2328,7 +2339,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   : 'text-slate-900 dark:text-slate-100'
                               }`}
                             >
-                              {r.onDuty || '—'}
+                              {formatTime(r.onDuty) || '—'}
                             </td>
                             <td
                               className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
@@ -2339,7 +2350,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                     : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
-                              {rowOffDuty || '—'}
+                              {formatTime(rowOffDuty) || '—'}
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                               {rowTotalHours}
@@ -2456,7 +2467,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                   : 'text-slate-800 dark:text-slate-200'
                               }`}
                             >
-                              {h.onDuty || '—'}
+                              {formatTime(h.onDuty) || '—'}
                             </td>
                             <td
                               className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
@@ -2467,7 +2478,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                                     : 'text-slate-700 dark:text-slate-300'
                               }`}
                             >
-                              {rowOffDuty || '—'}
+                              {formatTime(rowOffDuty) || '—'}
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                               {rowTotalHours}

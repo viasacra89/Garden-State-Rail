@@ -9,6 +9,16 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.1.3',
+    changes: [
+      'Added a 12 hr / 24 hr Time Format toggle in Config applied across Jobs, Trains, Overtime, and Job Detail schedules.',
+      'Renamed Local Files to Config, moved the Theme selector into Config beside Time Format, and updated all app references.',
+      'Moved the My Job button to the top-right header next to Install App and made it accessible across Jobs, Trains, Overtime, Roster, and Optionals.',
+      'Added a Terminal filter pulldown in Overtime and aligned the search, Terminal, Highest/Lowest OT, Holiday week, and Normal/Holiday controls with fixed widths across desktop and mobile.',
+      'Hardened Config file deletion and empty-data handling, improved cross-platform compatibility (including iOS Safari input zoom prevention and older browser fallbacks), and strengthened offline PWA cache protection.',
+    ],
+  },
+  {
     version: '1.1.2',
     changes: [
       'Updated the app icon across bookmarks, installed home-screen shortcuts, and the Garden State Rail navigation header, with the icon embedded directly into the application.',

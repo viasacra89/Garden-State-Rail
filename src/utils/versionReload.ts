@@ -33,7 +33,7 @@ export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
 export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.2';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.3';
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;
@@ -84,13 +84,13 @@ export function checkNeedsVersionFileReload(hasLoadedFiles: boolean): VersionChe
     };
   }
 
-  // Brand-new installation with no stored files yet: simply stamp the current version.
-  if (previousBuildId === null && !hasLoadedFiles) {
+  // Brand-new installation or empty Config (all files deleted): simply stamp the current version.
+  if (!hasLoadedFiles) {
     markCurrentAppBuildId();
     return {
       needsReload: false,
-      previousBuildId: null,
-      previousVersion: null,
+      previousBuildId,
+      previousVersion,
     };
   }
 

@@ -24,6 +24,7 @@ import {
   resolveTrainRailLine,
 } from '../utils/railLineColors';
 import { TrainStopsPanel } from './TrainStopsPanel';
+import { useTimeFormat } from '../contexts/TimeFormatContext';
 
 export interface TrainLookupTarget {
   code: string;
@@ -57,6 +58,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
   onOpenImport,
   isLoading,
 }) => {
+  const { formatTime } = useTimeFormat();
   const [search, setSearch] = useState('');
   const [lineFilter, setLineFilter] = useState<RailLineId | 'ALL'>('ALL');
   const [page, setPage] = useState(1);
@@ -316,8 +318,8 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                             No Employee Schedule loaded
                           </p>
                           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                            Upload a Hoboken or Newark Employee Schedule PDF or Word file in Local
-                            Files to populate train schedules.
+                            Upload a Hoboken or Newark Employee Schedule PDF or Word file in Config
+                            to populate train schedules.
                           </p>
                           {onOpenImport && (
                             <button
@@ -325,7 +327,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                               onClick={onOpenImport}
                               className="mt-4 inline-flex h-9 items-center rounded-md bg-blue-700 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-800"
                             >
-                              Go to Local Files
+                              Go to Config
                             </button>
                           )}
                         </>
@@ -395,7 +397,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                                 </div>
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                   <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                                    {t.departTime} – {t.arriveTime}
+                                    {formatTime(t.departTime)} – {formatTime(t.arriveTime)}
                                   </span>
                                   <span
                                     className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${railLine.bgClass} ${railLine.textOnBgClass}`}
@@ -500,7 +502,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                 {trains.length === 0
                   ? isLoading
                     ? 'Loading Employee Schedules...'
-                    : 'Upload an Employee Schedule in Local Files to inspect station stops and assigned crew jobs.'
+                    : 'Upload an Employee Schedule in Config to inspect station stops and assigned crew jobs.'
                   : 'Select a train number on the left to inspect its station stops and assigned crew jobs.'}
               </div>
             )}

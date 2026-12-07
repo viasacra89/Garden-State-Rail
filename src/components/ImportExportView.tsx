@@ -62,6 +62,9 @@ import {
   resolveEffectiveDate,
 } from '../utils/effectiveDate';
 import { VersionReloadProgress, VersionReloadResult } from '../utils/versionReload';
+import { useTimeFormat } from '../contexts/TimeFormatContext';
+import { ThemeColorPrefs } from '../utils/themeColors';
+import { ThemeColorButton } from './ThemeColorButton';
 
 const ACCEPTED_FILE_TYPES =
   '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -140,6 +143,12 @@ interface ImportExportViewProps {
   ) => Promise<VersionReloadResult | null>;
   isReloadingAllUploads?: boolean;
   onClearAllUploads: () => void;
+  themeColorPrefs: ThemeColorPrefs;
+  darkMode: boolean;
+  onChangeThemeColorPrefs: (next: ThemeColorPrefs) => void;
+  onChangeDarkMode: (next: boolean) => void;
+  colorModalOpen?: boolean;
+  onColorModalOpenChange?: (next: boolean) => void;
 }
 
 export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
@@ -170,7 +179,14 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   onReloadAllUploads,
   isReloadingAllUploads = false,
   onClearAllUploads,
+  themeColorPrefs,
+  darkMode,
+  onChangeThemeColorPrefs,
+  onChangeDarkMode,
+  colorModalOpen,
+  onColorModalOpenChange,
 }) => {
+  const { timeFormat, setTimeFormat } = useTimeFormat();
   const hobokenPdfInputRef = useRef<HTMLInputElement>(null);
   const newarkPdfInputRef = useRef<HTMLInputElement>(null);
   const hobokenTimetableInputRef = useRef<HTMLInputElement>(null);
@@ -1396,7 +1412,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                             setConfirmDeleteKey(null);
                             setErrorMessage(null);
                             setStatusMessage(
-                              `Removed Inactive ${label} Crew Board (${entry.effectiveDate || entry.sourceFile}) from Local Files.`
+                              `Removed Inactive ${label} Crew Board (${entry.effectiveDate || entry.sourceFile}) from Config.`
                             );
                           }}
                           className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
@@ -1684,7 +1700,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                             setConfirmDeleteKey(null);
                             setErrorMessage(null);
                             setStatusMessage(
-                              `Removed Inactive ${label} Employee Schedule (${entry.effectiveDate || entry.sourceFile}) from Local Files.`
+                              `Removed Inactive ${label} Employee Schedule (${entry.effectiveDate || entry.sourceFile}) from Config.`
                             );
                           }}
                           className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
@@ -1789,6 +1805,59 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
 
   return (
     <div className="space-y-6">
+      {/* Display Preferences: Time Format & Theme (below Config header, above Crew Board Sources) */}
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Time Format
+          </span>
+          <div
+            role="group"
+            aria-label="Time display format"
+            className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950"
+          >
+            <button
+              type="button"
+              aria-pressed={timeFormat === '12h'}
+              onClick={() => setTimeFormat('12h')}
+              className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                timeFormat === '12h'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              12 hr
+            </button>
+            <button
+              type="button"
+              aria-pressed={timeFormat === '24h'}
+              onClick={() => setTimeFormat('24h')}
+              className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                timeFormat === '24h'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              }`}
+            >
+              24 hr
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Theme
+          </span>
+          <ThemeColorButton
+            prefs={themeColorPrefs}
+            darkMode={darkMode}
+            onChangePrefs={onChangeThemeColorPrefs}
+            onChangeDarkMode={onChangeDarkMode}
+            open={colorModalOpen}
+            onOpenChange={onColorModalOpenChange}
+          />
+        </div>
+      </div>
+
       {statusMessage && (
         <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -2004,7 +2073,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                             resetFileInput(bulletinInputRef);
                             setConfirmDeleteKey(null);
                             setErrorMessage(null);
-                            setStatusMessage(`Removed Inactive ${label} from Local Files.`);
+                            setStatusMessage(`Removed Inactive ${label} from Config.`);
                           }}
                           className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
                         >

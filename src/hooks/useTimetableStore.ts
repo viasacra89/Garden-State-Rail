@@ -852,7 +852,11 @@ export function useTimetableStore() {
     (async () => {
       try {
         const stored = (await awaitPreloadedTimetable()) as LegacyPersistedTimetableState | null;
-        if (cancelled || mutationSeqRef.current !== loadSeq) return;
+        if (cancelled) return;
+        if (mutationSeqRef.current !== loadSeq) {
+          setIsLoading(false);
+          return;
+        }
         if (hasHydratedIdbRef.current) {
           setIsLoading(false);
           return;
@@ -2046,6 +2050,7 @@ export function useTimetableStore() {
   const removeTimetableFile = useCallback((division: DivisionId, fileId: string) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('timetable', fileId, division));
     setDb((prev) => {
       const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
@@ -2113,6 +2118,7 @@ export function useTimetableStore() {
   const clearTimetableDivision = useCallback((division: DivisionId) => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     void deleteRawSourceFilesByPrefix(`timetable:${division}:`);
     void deleteRawSourceFilesByPrefix(`scheduled_timetable:${division}:`);
     setDb((prev) => {
@@ -2152,6 +2158,7 @@ export function useTimetableStore() {
   const clearAllTimetable = useCallback(() => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
+    setIsLoading(false);
     lastPersistedDbRef.current = EMPTY_TIMETABLE_DB;
     persistTimetableSnapshot(EMPTY_TIMETABLE_DB);
     void deleteRawSourceFilesByPrefix('timetable:');

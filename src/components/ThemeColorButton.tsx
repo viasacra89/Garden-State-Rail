@@ -63,7 +63,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
         onClick={() => setOpen(true)}
         aria-label="Customize app colors"
         title="Customize colors"
-        className="relative flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-9 sm:w-9"
+        className="relative flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
       >
         <Palette className="h-4 w-4" />
         <span
@@ -84,7 +84,7 @@ export const ThemeColorButton: React.FC<ThemeColorButtonProps> = ({
             aria-labelledby="theme-colors-modal-title"
           >
             <div
-              className="pb-safe-modal max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-5"
+              className="pb-safe-modal max-h-[90vh] max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-5"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="mx-auto mb-3.5 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden" />

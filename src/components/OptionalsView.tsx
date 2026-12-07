@@ -219,7 +219,7 @@ const SearchableLocationSelect: React.FC<SearchableLocationSelectProps> = ({
                 onKeyDown={handleSearchKeyDown}
                 placeholder="Search location..."
                 aria-label={`Search ${label}`}
-                className="h-9 w-full rounded-md border border-slate-200 bg-slate-50 pl-8 pr-7 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:bg-slate-950"
+                className="h-10 w-full rounded-md border border-slate-200 bg-slate-50 pl-8 pr-7 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:bg-slate-950 sm:h-9 sm:text-sm"
               />
               {query && (
                 <button
@@ -650,7 +650,7 @@ export const OptionalsView: React.FC = React.memo(() => {
                 onChange={(e) => setClaimCodeQuery(e.target.value)}
                 placeholder="Search code or description..."
                 aria-label="Search Claim Codes"
-                className="h-10 w-full rounded-md border border-slate-300 bg-white pl-8.5 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none sm:h-9 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500"
+                className="h-10 w-full rounded-md border border-slate-300 bg-white pl-8.5 pr-8 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none sm:h-9 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500"
               />
               {claimCodeQuery && (
                 <button

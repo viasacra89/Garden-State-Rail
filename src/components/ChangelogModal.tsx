@@ -38,7 +38,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = React.memo(({ open,
       aria-labelledby="changelog-modal-title"
     >
       <div
-        className="pb-safe-modal flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-0"
+        className="pb-safe-modal flex max-h-[88vh] max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-xl sm:pb-0"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile bottom-sheet handle */}
