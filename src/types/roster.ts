@@ -2,6 +2,7 @@ export interface RosterEntry {
   rank: number;
   name: string;
   employeeNumber: string;
+  seniorityDate?: string;
 }
 
 export interface RosterDocument {

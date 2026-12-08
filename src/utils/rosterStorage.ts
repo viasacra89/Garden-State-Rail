@@ -112,8 +112,16 @@ function sanitizeRosterDocument(value: unknown): RosterDocument | null {
         : typeof e.employeeNumber === 'number'
           ? String(e.employeeNumber)
           : '';
+    const seniorityDate =
+      typeof e.seniorityDate === 'string' && e.seniorityDate.trim()
+        ? e.seniorityDate.trim()
+        : undefined;
     if (rank > 0 && name && employeeNumber) {
-      entries.push({ rank, name, employeeNumber });
+      entries.push(
+        seniorityDate
+          ? { rank, name, employeeNumber, seniorityDate }
+          : { rank, name, employeeNumber }
+      );
     }
   }
 

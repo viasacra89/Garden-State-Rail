@@ -18,7 +18,9 @@ type RosterSortMode =
   | 'name-asc'
   | 'name-desc'
   | 'emp-asc'
-  | 'emp-desc';
+  | 'emp-desc'
+  | 'date-asc'
+  | 'date-desc';
 
 interface RosterViewProps {
   roster: RosterDocument | null;
@@ -32,6 +34,36 @@ function normalizeForSearch(value: string): string {
     .replace(/[.,_'"()/-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function parseSeniorityDateMs(raw?: string): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const slashOrDash = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (slashOrDash) {
+    const month = parseInt(slashOrDash[1], 10);
+    const day = parseInt(slashOrDash[2], 10);
+    let year = parseInt(slashOrDash[3], 10);
+    if (slashOrDash[3].length === 2) {
+      year += year >= 50 ? 1900 : 2000;
+    }
+    const ts = Date.UTC(year, month - 1, day);
+    return Number.isFinite(ts) ? ts : null;
+  }
+
+  const iso = trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+  if (iso) {
+    const year = parseInt(iso[1], 10);
+    const month = parseInt(iso[2], 10);
+    const day = parseInt(iso[3], 10);
+    const ts = Date.UTC(year, month - 1, day);
+    return Number.isFinite(ts) ? ts : null;
+  }
+
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
@@ -53,6 +85,8 @@ function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
   const safeName = String(entry.name ?? '');
   const normalizedName = normalizeForSearch(safeName);
   const compactName = safeName.toLowerCase();
+  const rawDate = String(entry.seniorityDate ?? '').toLowerCase();
+  const normalizedDate = normalizeForSearch(rawDate);
 
   return tokens.every(
     (token) =>
@@ -60,7 +94,9 @@ function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
       rankStr.includes(token) ||
       empStr.includes(token) ||
       normalizedName.includes(token) ||
-      compactName.includes(token)
+      compactName.includes(token) ||
+      rawDate.includes(token) ||
+      normalizedDate.includes(token)
   );
 }
 
@@ -116,6 +152,17 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
           numeric: true,
         });
         return cmp !== 0 ? cmp : a.rank - b.rank;
+      }
+      if (sortMode === 'date-asc' || sortMode === 'date-desc') {
+        const aMs = parseSeniorityDateMs(a.seniorityDate);
+        const bMs = parseSeniorityDateMs(b.seniorityDate);
+        if (aMs === null && bMs === null) return a.rank - b.rank;
+        if (aMs === null) return 1;
+        if (bMs === null) return -1;
+        if (aMs !== bMs) {
+          return sortMode === 'date-asc' ? aMs - bMs : bMs - aMs;
+        }
+        return a.rank - b.rank;
       }
       return a.rank - b.rank;
     });
@@ -211,6 +258,8 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
               <option value="name-desc">Sort: Name (Z → A)</option>
               <option value="emp-asc">Sort: Employee # (Low → High)</option>
               <option value="emp-desc">Sort: Employee # (High → Low)</option>
+              <option value="date-asc">Sort: Date (Oldest → Newest)</option>
+              <option value="date-desc">Sort: Date (Newest → Oldest)</option>
             </select>
           </div>
         </div>
@@ -272,10 +321,15 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-                    <th className="w-20 px-4 py-2.5 font-semibold sm:w-28">Rank</th>
-                    <th className="px-3 py-2.5 font-semibold">Name</th>
-                    <th className="w-36 px-4 py-2.5 text-right font-semibold sm:w-44">
+                    <th className="w-16 whitespace-nowrap px-3 py-2.5 font-semibold sm:w-24 sm:px-4">
+                      Rank
+                    </th>
+                    <th className="px-2.5 py-2.5 font-semibold sm:px-3">Name</th>
+                    <th className="w-28 whitespace-nowrap px-2.5 py-2.5 text-right font-semibold sm:w-40 sm:px-3">
                       Employee Number
+                    </th>
+                    <th className="w-28 whitespace-nowrap px-3 py-2.5 text-right font-semibold sm:w-36 sm:px-4">
+                      Date
                     </th>
                   </tr>
                 </thead>
@@ -285,14 +339,17 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
                       key={`${entry.rank}-${entry.employeeNumber}`}
                       className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
                     >
-                      <td className="px-4 py-3 font-mono text-sm font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                      <td className="whitespace-nowrap px-3 py-3 font-mono text-sm font-semibold tabular-nums text-slate-700 dark:text-slate-200 sm:px-4">
                         {entry.rank}
                       </td>
-                      <td className="px-3 py-3 text-sm font-medium text-slate-900 dark:text-white">
+                      <td className="px-2.5 py-3 text-sm font-medium text-slate-900 dark:text-white sm:px-3">
                         {entry.name}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                      <td className="whitespace-nowrap px-2.5 py-3 text-right font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300 sm:px-3">
                         {entry.employeeNumber}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300 sm:px-4">
+                        {entry.seniorityDate || '—'}
                       </td>
                     </tr>
                   ))}

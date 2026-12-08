@@ -23,15 +23,20 @@ interface DetectedColumns {
   nameX: number | null;
   empNoX: number | null;
   afterEmpNoX: number | null;
+  seniorityX: number | null;
+  seniorityIsExplicit: boolean;
 }
 
 const RANK_TOKEN_RE = /^\d{1,5}$/;
 const EMP_NO_TOKEN_RE = /^\d{4,7}$/;
-const DATE_TOKEN_RE = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/;
+const DATE_TOKEN_RE =
+  /^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})$/i;
+const DATE_EXTRACT_RE =
+  /\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})\b/i;
 const STATUS_CODE_RE = /^(?:[DFRNL*]|\([DFRNL*]\))$/i;
 
 const LINE_FALLBACK_RE =
-  /^\s*(\d{1,5})\s+(.+?)\s+(\d{4,7})(?:\s+(?:[DFRNL*]|\([DFRNL*]\)))?(?:\s+\d{1,2}\/\d{1,2}\/\d{2,4})?\s*$/i;
+  /^\s*(\d{1,5})\s+(.+?)\s+(\d{4,7})(?:\s+(.*))?$/i;
 
 function normalizeSpaces(input: string): string {
   return input.replace(/\u00A0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -39,6 +44,17 @@ function normalizeSpaces(input: string): string {
 
 function cleanEmployeeName(raw: string): string {
   return normalizeSpaces(raw);
+}
+
+function extractDateFromText(raw: string): string | undefined {
+  const cleaned = normalizeSpaces(raw);
+  if (!cleaned) return undefined;
+  const direct = cleaned.match(DATE_EXTRACT_RE);
+  if (direct) return direct[1];
+  // Handle spaces around slashes/hyphens from split PDF runs (e.g. "05 / 14 / 2018")
+  const compactDelims = cleaned.replace(/\s*([/-])\s*/g, '$1');
+  const compactMatch = compactDelims.match(DATE_EXTRACT_RE);
+  return compactMatch ? compactMatch[1] : undefined;
 }
 
 function looksLikeHeaderRow(rowTextUpper: string): boolean {
@@ -55,6 +71,8 @@ function detectColumnsFromHeaderRow(rowItems: PositionedItem[]): DetectedColumns
   let nameX: number | null = null;
   let empNoX: number | null = null;
   let afterEmpNoX: number | null = null;
+  let seniorityX: number | null = null;
+  let seniorityIsExplicit = false;
 
   for (const item of rowItems) {
     const up = normalizeSpaces(item.str).toUpperCase();
@@ -67,16 +85,31 @@ function detectColumnsFromHeaderRow(rowItems: PositionedItem[]): DetectedColumns
       /\b(EMP\.?\s*NO\.?|EMP\.?\s*#|EMPLOYEE\s+NO\.?|EMPLOYEE\s+NUMBER)\b/.test(up)
     ) {
       empNoX = item.x;
-    } else if (
-      empNoX !== null &&
-      afterEmpNoX === null &&
-      /\b(CODE|SENIORITY|DATE|STATUS)\b/.test(up)
-    ) {
-      afterEmpNoX = item.x;
+    } else if (empNoX !== null && /\b(CODE|SENIORITY|DATE|STATUS)\b/.test(up)) {
+      if (afterEmpNoX === null) {
+        afterEmpNoX = item.x;
+      }
+      if (/\bSENIORITY\b/.test(up)) {
+        seniorityX = item.x;
+        seniorityIsExplicit = true;
+      } else if (!seniorityIsExplicit && /\bDATE\b/.test(up)) {
+        seniorityX = item.x;
+      }
     }
   }
 
-  return { positionX, nameX, empNoX, afterEmpNoX };
+  return { positionX, nameX, empNoX, afterEmpNoX, seniorityX, seniorityIsExplicit };
+}
+
+function detectSeniorityXInRow(rowItems: PositionedItem[], empNoX: number | null): number | null {
+  for (const item of rowItems) {
+    const up = normalizeSpaces(item.str).toUpperCase();
+    if (empNoX !== null && item.x <= empNoX) continue;
+    if (/\bSENIORITY\b/.test(up)) {
+      return item.x;
+    }
+  }
+  return null;
 }
 
 function isNonEmployeeLine(text: string): boolean {
@@ -104,12 +137,23 @@ function parseEntryFromSingleLine(line: string): RosterEntry | null {
   const rank = parseInt(match[1], 10);
   const name = cleanEmployeeName(match[2]);
   const employeeNumber = match[3].trim();
+  const tail = match[4] ? normalizeSpaces(match[4]) : '';
 
   if (!Number.isFinite(rank) || rank <= 0) return null;
   if (!name || !/[A-Za-z]/.test(name)) return null;
   if (!EMP_NO_TOKEN_RE.test(employeeNumber)) return null;
 
-  return { rank, name, employeeNumber };
+  // Guard against prose lines accidentally matching (tail should only contain status codes/dates)
+  const seniorityDate = tail ? extractDateFromText(tail) : undefined;
+  if (tail && !seniorityDate) {
+    const tailTokens = tail.split(' ').filter(Boolean);
+    const allStatusCodes = tailTokens.every((t) => STATUS_CODE_RE.test(t));
+    if (!allStatusCodes) return null;
+  }
+
+  return seniorityDate
+    ? { rank, name, employeeNumber, seniorityDate }
+    : { rank, name, employeeNumber };
 }
 
 function parseEntryFromRowItems(
@@ -191,7 +235,55 @@ function parseEntryFromRowItems(
     return parseEntryFromSingleLine(joined);
   }
 
-  return { rank, name, employeeNumber };
+  // Extract Seniority Date from items to the right of Employee Number
+  const trailingItems = sorted.slice(empIdx + 1);
+  let seniorityDate: string | undefined;
+
+  if (trailingItems.length > 0) {
+    const dateCandidates: Array<{ x: number; value: string }> = [];
+    for (const item of trailingItems) {
+      const token = normalizeSpaces(item.str);
+      if (!token || STATUS_CODE_RE.test(token)) continue;
+      if (DATE_TOKEN_RE.test(token)) {
+        dateCandidates.push({ x: item.x, value: token });
+      } else {
+        const extracted = extractDateFromText(token);
+        if (extracted) {
+          dateCandidates.push({ x: item.x, value: extracted });
+        }
+      }
+    }
+
+    if (dateCandidates.length === 1) {
+      seniorityDate = dateCandidates[0].value;
+    } else if (dateCandidates.length > 1) {
+      if (columns.seniorityX !== null) {
+        let best = dateCandidates[0];
+        let bestDist = Math.abs(best.x - columns.seniorityX);
+        for (let i = 1; i < dateCandidates.length; i++) {
+          const dist = Math.abs(dateCandidates[i].x - columns.seniorityX);
+          if (dist < bestDist) {
+            best = dateCandidates[i];
+            bestDist = dist;
+          }
+        }
+        seniorityDate = best.value;
+      } else {
+        seniorityDate = dateCandidates[0].value;
+      }
+    } else {
+      // Fallback for dates split across adjacent PDF text items (e.g. "05/" + "14/2018")
+      const joinedTail = trailingItems
+        .map((item) => normalizeSpaces(item.str))
+        .filter((token) => token && !STATUS_CODE_RE.test(token))
+        .join(' ');
+      seniorityDate = extractDateFromText(joinedTail);
+    }
+  }
+
+  return seniorityDate
+    ? { rank, name, employeeNumber, seniorityDate }
+    : { rank, name, employeeNumber };
 }
 
 function groupPageItemsIntoRows(items: PositionedItem[]): PositionedItem[][] {
@@ -259,6 +351,8 @@ export function parseRosterPdfPages(pages: PdfPageInput[]): RosterParseResult {
     nameX: null,
     empNoX: null,
     afterEmpNoX: null,
+    seniorityX: null,
+    seniorityIsExplicit: false,
   };
 
   for (const page of pages) {
@@ -277,6 +371,20 @@ export function parseRosterPdfPages(pages: PdfPageInput[]): RosterParseResult {
 
       if (looksLikeHeaderRow(rowText.toUpperCase())) {
         const detected = detectColumnsFromHeaderRow(row);
+        // Handle 2-line PDF table headers where "SENIORITY" sits on the row directly above or below "DATE"
+        if (!detected.seniorityIsExplicit) {
+          const prevSeniorityX =
+            rIdx > 0 ? detectSeniorityXInRow(rows[rIdx - 1], detected.empNoX) : null;
+          const nextSeniorityX =
+            rIdx + 1 < rows.length
+              ? detectSeniorityXInRow(rows[rIdx + 1], detected.empNoX)
+              : null;
+          const adjacentSeniorityX = prevSeniorityX ?? nextSeniorityX;
+          if (adjacentSeniorityX !== null) {
+            detected.seniorityX = adjacentSeniorityX;
+            detected.seniorityIsExplicit = true;
+          }
+        }
         if (detected.empNoX !== null || detected.positionX !== null) {
           pageColumns = detected;
           carriedColumns = detected;
@@ -313,6 +421,8 @@ export function parseRosterWordRows(rows: RosterWordRow[]): RosterParseResult {
   let rankColIdx: number | null = null;
   let nameColIdx: number | null = null;
   let empColIdx: number | null = null;
+  let seniorityColIdx: number | null = null;
+  let seniorityColIsExplicit = false;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -335,6 +445,11 @@ export function parseRosterWordRows(rows: RosterWordRow[]): RosterParseResult {
           /\b(EMP\.?\s*NO\.?|EMP\.?\s*#|EMPLOYEE\s+NO\.?|EMPLOYEE\s+NUMBER)\b/.test(up)
         ) {
           empColIdx = idx;
+        } else if (/\bSENIORITY\b/.test(up)) {
+          seniorityColIdx = idx;
+          seniorityColIsExplicit = true;
+        } else if (!seniorityColIsExplicit && /\bDATE\b/.test(up)) {
+          seniorityColIdx = idx;
         }
       });
       continue;
@@ -356,7 +471,24 @@ export function parseRosterWordRows(rows: RosterWordRow[]): RosterParseResult {
       ) {
         const rank = parseInt(rankCell, 10);
         if (rank > 0) {
-          entries.push({ rank, name: nameCell, employeeNumber: empCell });
+          let seniorityDate: string | undefined;
+          if (seniorityColIdx !== null && row.cells[seniorityColIdx]) {
+            seniorityDate = extractDateFromText(row.cells[seniorityColIdx]);
+          }
+          if (!seniorityDate) {
+            for (let c = eIdx + 1; c < row.cells.length; c++) {
+              const extracted = extractDateFromText(row.cells[c] || '');
+              if (extracted) {
+                seniorityDate = extracted;
+                break;
+              }
+            }
+          }
+          entries.push(
+            seniorityDate
+              ? { rank, name: nameCell, employeeNumber: empCell, seniorityDate }
+              : { rank, name: nameCell, employeeNumber: empCell }
+          );
           continue;
         }
       }
