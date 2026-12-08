@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   const rootDir = import.meta.dirname;
-  let version = '1.1.3';
+  let version = '1.1.5';
   const hash = crypto.createHash('sha256');
 
   try {
@@ -111,7 +111,7 @@ export default defineConfig(({command}) => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeManifestIcons: false,
         manifest: pwaManifest,
         workbox: {
@@ -120,8 +120,8 @@ export default defineConfig(({command}) => {
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
+          clientsClaim: false,
+          skipWaiting: false,
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

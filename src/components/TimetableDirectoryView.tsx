@@ -48,6 +48,11 @@ interface TimetableDirectoryViewProps {
 }
 
 const PAGE_SIZE = 35;
+const DEFAULT_TRAIN_NUMBER = 'X04';
+
+function findDefaultTrain(trains: TrainSchedule[]): TrainSchedule | undefined {
+  return trains.find((t) => t.trainNumber.trim().toUpperCase() === DEFAULT_TRAIN_NUMBER);
+}
 
 export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = React.memo(({
   trains,
@@ -63,7 +68,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
   const [lineFilter, setLineFilter] = useState<RailLineId | 'ALL'>('ALL');
   const [page, setPage] = useState(1);
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(
-    () => trains.find((t) => t.trainNumber === '6612')?.id || trains[0]?.id || null
+    () => findDefaultTrain(trains)?.id || trains[0]?.id || null
   );
   const [unmatchedLookupCode, setUnmatchedLookupCode] = useState<string | null>(null);
   const [lookupContext, setLookupContext] = useState<{
@@ -160,8 +165,13 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
   const selectedTrain = useMemo(() => {
     if (trains.length === 0) return null;
     if (unmatchedLookupCode && filteredTrains.length === 0) return null;
-    if (!selectedTrainId) return filteredTrains[0] || null;
-    return trains.find((t) => t.id === selectedTrainId) || filteredTrains[0] || null;
+    if (!selectedTrainId) return findDefaultTrain(filteredTrains) || filteredTrains[0] || null;
+    return (
+      trains.find((t) => t.id === selectedTrainId) ||
+      findDefaultTrain(filteredTrains) ||
+      filteredTrains[0] ||
+      null
+    );
   }, [selectedTrainId, trains, filteredTrains, unmatchedLookupCode]);
 
   const prevTrainCountRef = useRef(trains.length);
@@ -186,15 +196,14 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
     }
     if (!selectedTrainId && !unmatchedLookupCode) {
       setSelectedTrainId(
-        trains.find((t) => t.trainNumber === '6612')?.id ||
-          filteredTrains[0]?.id ||
-          trains[0]?.id ||
-          null
+        findDefaultTrain(trains)?.id || filteredTrains[0]?.id || trains[0]?.id || null
       );
       return;
     }
     if (selectedTrainId && !trains.some((t) => t.id === selectedTrainId)) {
-      setSelectedTrainId(filteredTrains[0]?.id || trains[0]?.id || null);
+      setSelectedTrainId(
+        findDefaultTrain(trains)?.id || filteredTrains[0]?.id || trains[0]?.id || null
+      );
     }
   }, [
     trains,

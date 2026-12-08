@@ -61,7 +61,12 @@ import {
   isoDateToUs,
   resolveEffectiveDate,
 } from '../utils/effectiveDate';
-import { VersionReloadProgress, VersionReloadResult } from '../utils/versionReload';
+import {
+  CURRENT_APP_VERSION,
+  VersionReloadProgress,
+  VersionReloadResult,
+} from '../utils/versionReload';
+import { ApplyAppUpdateResult } from '../utils/appUpdateCheck';
 import { useTimeFormat } from '../contexts/TimeFormatContext';
 import { ThemeColorPrefs } from '../utils/themeColors';
 import { ThemeColorButton } from './ThemeColorButton';
@@ -149,6 +154,12 @@ interface ImportExportViewProps {
   onChangeDarkMode: (next: boolean) => void;
   colorModalOpen?: boolean;
   onColorModalOpenChange?: (next: boolean) => void;
+  updateAvailable?: boolean;
+  remoteVersion?: string | null;
+  isCheckingUpdate?: boolean;
+  isUpdatingApp?: boolean;
+  onCheckAppUpdate?: () => Promise<boolean>;
+  onApplyAppUpdate?: () => Promise<ApplyAppUpdateResult>;
 }
 
 export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
@@ -185,6 +196,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   onChangeDarkMode,
   colorModalOpen,
   onColorModalOpenChange,
+  updateAvailable = false,
+  remoteVersion = null,
+  isCheckingUpdate = false,
+  isUpdatingApp = false,
+  onCheckAppUpdate,
+  onApplyAppUpdate,
 }) => {
   const { timeFormat, setTimeFormat } = useTimeFormat();
   const hobokenPdfInputRef = useRef<HTMLInputElement>(null);
@@ -204,9 +221,28 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
   const [isReloadingLocal, setIsReloadingLocal] = useState(false);
   const [reloadProgress, setReloadProgress] = useState<VersionReloadProgress | null>(null);
   const clearEpochRef = useRef(0);
+
+  const handleConfirmAppUpdate = async () => {
+    if (!onApplyAppUpdate || isUpdatingApp) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const result = await onApplyAppUpdate();
+    setConfirmUpdateOpen(false);
+    if (result.updated) return;
+    if (result.reason === 'offline') {
+      setErrorMessage(
+        'You are currently offline. Connect to the internet to update the app version.'
+      );
+    } else if (result.reason === 'up-to-date') {
+      setStatusMessage(`App is already up to date (Version ${CURRENT_APP_VERSION}).`);
+    } else {
+      setErrorMessage('Could not check for or apply an update. Please try again.');
+    }
+  };
 
   const resetFileInput = (ref: React.RefObject<HTMLInputElement | null>) => {
     if (ref.current) {
@@ -1805,56 +1841,134 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
 
   return (
     <div className="space-y-6">
-      {/* Display Preferences: Time Format & Theme (below Config header, above Crew Board Sources) */}
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Time Format
-          </span>
-          <div
-            role="group"
-            aria-label="Time display format"
-            className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950"
-          >
+      {/* Config Controls: Update (far left) + Time Format & Theme (right) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {confirmUpdateOpen ? (
+            <div className="inline-flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 dark:border-amber-800 dark:bg-amber-950/60">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-amber-900 dark:text-amber-200">
+                <span className="whitespace-nowrap">
+                  <span className="font-medium text-amber-800/80 dark:text-amber-300/80">
+                    Your Version:{' '}
+                  </span>
+                  <span className="font-mono font-semibold">v{CURRENT_APP_VERSION}</span>
+                </span>
+                <span aria-hidden="true" className="text-amber-400 dark:text-amber-700">
+                  •
+                </span>
+                <span className="whitespace-nowrap">
+                  <span className="font-medium text-amber-800/80 dark:text-amber-300/80">
+                    Latest Version:{' '}
+                  </span>
+                  <span className="font-mono font-semibold">
+                    {remoteVersion
+                      ? `v${remoteVersion}`
+                      : isCheckingUpdate
+                        ? 'Checking...'
+                        : typeof navigator !== 'undefined' && navigator.onLine === false
+                          ? 'Offline'
+                          : 'Unavailable'}
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isUpdatingApp}
+                  onClick={() => void handleConfirmAppUpdate()}
+                  className="inline-flex h-7 items-center gap-1.5 rounded bg-amber-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+                  {isUpdatingApp ? 'Updating...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isUpdatingApp}
+                  onClick={() => setConfirmUpdateOpen(false)}
+                  className="inline-flex h-7 items-center rounded border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
             <button
               type="button"
-              aria-pressed={timeFormat === '12h'}
-              onClick={() => setTimeFormat('12h')}
-              className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                timeFormat === '12h'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              disabled={isUpdatingApp}
+              onClick={() => {
+                setErrorMessage(null);
+                setStatusMessage(null);
+                setConfirmUpdateOpen(true);
+                void onCheckAppUpdate?.();
+              }}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-60 ${
+                updateAvailable
+                  ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200 dark:hover:bg-amber-900/60'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
               }`}
             >
-              12 hr
+              <RefreshCw className={`h-3.5 w-3.5 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+              <span>Update</span>
+              {updateAvailable && (
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full bg-amber-500 dark:bg-amber-400"
+                />
+              )}
             </button>
-            <button
-              type="button"
-              aria-pressed={timeFormat === '24h'}
-              onClick={() => setTimeFormat('24h')}
-              className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
-                timeFormat === '24h'
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              24 hr
-            </button>
-          </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Theme
-          </span>
-          <ThemeColorButton
-            prefs={themeColorPrefs}
-            darkMode={darkMode}
-            onChangePrefs={onChangeThemeColorPrefs}
-            onChangeDarkMode={onChangeDarkMode}
-            open={colorModalOpen}
-            onOpenChange={onColorModalOpenChange}
-          />
+        <div className="ml-auto flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Time Format
+            </span>
+            <div
+              role="group"
+              aria-label="Time display format"
+              className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950"
+            >
+              <button
+                type="button"
+                aria-pressed={timeFormat === '12h'}
+                onClick={() => setTimeFormat('12h')}
+                className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  timeFormat === '12h'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                12 hr
+              </button>
+              <button
+                type="button"
+                aria-pressed={timeFormat === '24h'}
+                onClick={() => setTimeFormat('24h')}
+                className={`h-full rounded px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  timeFormat === '24h'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                24 hr
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Theme
+            </span>
+            <ThemeColorButton
+              prefs={themeColorPrefs}
+              darkMode={darkMode}
+              onChangePrefs={onChangeThemeColorPrefs}
+              onChangeDarkMode={onChangeDarkMode}
+              open={colorModalOpen}
+              onOpenChange={onColorModalOpenChange}
+            />
+          </div>
         </div>
       </div>
 

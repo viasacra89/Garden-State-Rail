@@ -290,6 +290,65 @@ export function calculateTotalHours(
   return formatDurationMinutes(calculateDurationMinutes(onDuty, offDuty));
 }
 
+export interface ScheduledTrainBreakLeg {
+  code: string;
+  departTime?: string | null;
+  arriveTime?: string | null;
+}
+
+export interface LongestTrainBreakResult {
+  minutes: number;
+  fromCode: string;
+  toCode: string;
+  fromArriveTime: string;
+  toDepartTime: string;
+}
+
+/**
+ * Computes the longest break (in minutes) between consecutive scheduled Train Numbers
+ * in an ordered daily train sequence. Passing `null` for any non-train leg (e.g. DHNY,
+ * yard move, or unresolved leg) breaks adjacency so travel/work time is never counted as a break.
+ */
+export function calculateLongestTrainBreak(
+  legs: Array<ScheduledTrainBreakLeg | null>
+): LongestTrainBreakResult | null {
+  let best: LongestTrainBreakResult | null = null;
+
+  for (let i = 0; i < legs.length - 1; i++) {
+    const prev = legs[i];
+    const next = legs[i + 1];
+    if (!prev || !next) continue;
+
+    const prevArr = parseDutyClockMinutes(prev.arriveTime);
+    const nextDep = parseDutyClockMinutes(next.departTime);
+    if (prevArr === null || nextDep === null) continue;
+
+    let diff = nextDep - prevArr;
+    if (diff < 0) {
+      const wrapped = diff + 1440;
+      if (wrapped <= 720) {
+        diff = wrapped;
+      } else {
+        continue;
+      }
+    } else if (diff > 960) {
+      continue;
+    }
+
+    if (!best || diff > best.minutes) {
+      best = {
+        minutes: diff,
+        fromCode: prev.code,
+        toCode: next.code,
+        fromArriveTime: prev.arriveTime || '',
+        toDepartTime: next.departTime || '',
+      };
+    }
+  }
+
+  return best;
+}
+
 export const HOLIDAY_OFF_MINUTES = 480;
 
 export interface DailyOvertimeInput {

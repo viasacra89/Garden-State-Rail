@@ -3,6 +3,9 @@ import { applyThemeColorPrefs, loadThemeColorPrefs } from './utils/themeColors';
 import { awaitStartupPreloadWithBudget } from './utils/startupPreload';
 import {
   attachServiceWorkerUpdateHooks,
+  isUserInitiatedUpdateInProgress,
+  markAppUpdateAvailable,
+  registerPwaUpdateHandler,
   startAppUpdateListeners,
   triggerCoordinatedReload,
 } from './utils/appUpdateCheck';
@@ -87,6 +90,7 @@ if (import.meta.env.PROD) {
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadInitialController) return;
+      if (!isUserInitiatedUpdateInProgress()) return;
       triggerCoordinatedReload();
     });
 
@@ -105,15 +109,14 @@ if (import.meta.env.PROD) {
 
   if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', () => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      triggerCoordinatedReload();
+      markAppUpdateAvailable();
     });
   }
 
-  registerSW({
+  const updateSW = registerSW({
     immediate: true,
     onNeedReload() {
-      triggerCoordinatedReload();
+      markAppUpdateAvailable();
     },
     onRegisteredSW(swUrl, registration) {
       attachServiceWorkerUpdateHooks(swUrl, registration);
@@ -122,6 +125,7 @@ if (import.meta.env.PROD) {
       // App continues operating with localStorage / IndexedDB in environments without SW support
     },
   });
+  registerPwaUpdateHandler(updateSW);
 }
 
 startAppUpdateListeners();

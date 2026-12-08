@@ -23,6 +23,7 @@ import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore
 import {
   addDays,
   calculateDurationMinutes,
+  calculateLongestTrainBreak,
   calculatePaidHoursMinutes,
   calculateTotalHours,
   calculateWeeklyOvertimeMinutes,
@@ -562,6 +563,28 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     resolveAssignmentCode,
   ]);
 
+  const longestTrainBreak = useMemo(() => {
+    if (
+      !resolvedToday ||
+      useEffectiveFlagFallback ||
+      resolvedLegs.length < 2 ||
+      resolvedLegs[0]?.leg.kind === 'INSTRUCTION'
+    ) {
+      return null;
+    }
+    return calculateLongestTrainBreak(
+      resolvedLegs.map(({ leg, lookup }) =>
+        lookup.train
+          ? {
+              code: leg.code,
+              departTime: lookup.train.departTime,
+              arriveTime: lookup.train.arriveTime,
+            }
+          : null
+      )
+    );
+  }, [resolvedToday, useEffectiveFlagFallback, resolvedLegs]);
+
   const toggleLegExpand = (legKey: string) => {
     setExpandedLegs((prev) => ({ ...prev, [legKey]: !prev[legKey] }));
   };
@@ -1074,13 +1097,32 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
           <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
             <div className="px-4 py-4">
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
-              <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
-                —
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                On Duty / Off Duty
+              </div>
+              <div className="mt-1 space-y-0.5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="w-7 shrink-0 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    On
+                  </span>
+                  <span className="whitespace-nowrap font-mono text-base font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-lg">
+                    —
+                  </span>
+                </div>
+                <div className="flex items-baseline gap-1.5">
+                  <span className="w-7 shrink-0 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    Off
+                  </span>
+                  <span className="whitespace-nowrap font-mono text-base font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-lg">
+                    —
+                  </span>
+                </div>
               </div>
             </div>
             <div className="px-4 py-4">
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Longest Break
+              </div>
               <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-400 dark:text-slate-500 xl:text-2xl">
                 —
               </div>
@@ -1718,30 +1760,61 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         {/* Key Operational Readout Row */}
         <div className="grid grid-cols-2 divide-y divide-slate-200 border-b border-slate-200 dark:divide-slate-800 dark:border-slate-800 md:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-y-0">
           <div className="px-4 py-4">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">On Duty</div>
-            <div
-              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
-                isTodayOnDutyMissing
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {formatTime(resolvedToday.onDuty) || '—'}
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              On Duty / Off Duty
+            </div>
+            <div className="mt-1 space-y-0.5">
+              <div className="flex items-baseline gap-1.5">
+                <span className="w-7 shrink-0 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  On
+                </span>
+                <span
+                  className={`whitespace-nowrap font-mono text-base font-semibold tabular-nums xl:text-lg ${
+                    isTodayOnDutyMissing
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {formatTime(resolvedToday.onDuty) || '—'}
+                </span>
+              </div>
+              <div className="flex items-baseline gap-1.5">
+                <span className="w-7 shrink-0 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  Off
+                </span>
+                <span
+                  className={`whitespace-nowrap font-mono text-base font-semibold tabular-nums xl:text-lg ${
+                    isDailyWorkingFlagman
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : isTodayOffDutyMissing
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {formatTime(resolvedOffDuty) || '—'}
+                </span>
+              </div>
             </div>
           </div>
-          <div className="px-4 py-4">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Off Duty</div>
-            <div
-              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
-                isDailyWorkingFlagman
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : isTodayOffDutyMissing
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {formatTime(resolvedOffDuty) || '—'}
+          <div
+            className="px-4 py-4"
+            title={
+              longestTrainBreak
+                ? `${formatDurationMinutes(longestTrainBreak.minutes)} between ${longestTrainBreak.fromCode} (arr ${formatTime(longestTrainBreak.fromArriveTime)}) and ${longestTrainBreak.toCode} (dep ${formatTime(longestTrainBreak.toDepartTime)})`
+                : undefined
+            }
+          >
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Longest Break
             </div>
+            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white xl:text-2xl">
+              {longestTrainBreak ? formatDurationMinutes(longestTrainBreak.minutes) : '—'}
+            </div>
+            {longestTrainBreak && (
+              <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                {longestTrainBreak.fromCode} → {longestTrainBreak.toCode}
+              </div>
+            )}
           </div>
           <div className="px-4 py-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
