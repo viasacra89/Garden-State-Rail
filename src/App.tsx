@@ -679,7 +679,10 @@ export default function App() {
       overtimeTargetDate,
       timetable.getOffDutyTime,
       store.getJobForDate,
-      { ignoreHolidays: overtimeViewState.scheduleMode === 'normal' }
+      {
+        ignoreHolidays: overtimeViewState.scheduleMode === 'normal',
+        getLongestBreak: timetable.getLongestBreak,
+      }
     );
   }, [
     shouldComputeOvertime,
@@ -687,6 +690,7 @@ export default function App() {
     overtimeTargetDate,
     overtimeViewState.scheduleMode,
     timetable.getOffDutyTime,
+    timetable.getLongestBreak,
     store.getJobForDate,
   ]);
   const navigateToTab = useCallback(
@@ -1603,6 +1607,7 @@ export default function App() {
                 allJobs={store.pooledJobs}
                 todayIso={store.todayIso}
                 getOffDutyTime={timetable.getOffDutyTime}
+                getLongestBreak={timetable.getLongestBreak}
                 getJobForDate={store.getJobForDate}
                 precomputedRows={precomputedOvertimeRows}
                 viewState={overtimeViewState}

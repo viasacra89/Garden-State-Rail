@@ -505,7 +505,7 @@ const STATION_AFFIX_NAMES: Record<string, string> = {
   SO: 'South Orange',
   BR: 'Newark Broad St',
   SEC: 'Secaucus',
-  MN: 'Morristown',
+  MN: 'Montclair State Univ.',
   M1: 'Montclair State Univ.',
   MO: 'Montclair',
   MW: 'Maplewood',

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDownUp,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -14,7 +13,7 @@ import {
   CrewJob,
   DIVISIONS,
 } from '../types/schedule';
-import { OffDutyLookupFn } from '../hooks/useTimetableStore';
+import { LongestBreakLookupFn, OffDutyLookupFn } from '../hooks/useTimetableStore';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
@@ -22,6 +21,7 @@ import {
   JobWeeklyOvertimeRow,
   OVERTIME_PAGE_SIZE,
   OvertimeScheduleMode,
+  OvertimeSortBy,
   OvertimeViewState,
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
@@ -45,6 +45,7 @@ interface OvertimeDirectoryViewProps {
   allJobs: CrewJob[];
   todayIso: string;
   getOffDutyTime: OffDutyLookupFn;
+  getLongestBreak?: LongestBreakLookupFn;
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob;
   precomputedRows?: JobWeeklyOvertimeRow[];
   viewState?: OvertimeViewState;
@@ -58,6 +59,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   allJobs,
   todayIso,
   getOffDutyTime,
+  getLongestBreak,
   getJobForDate,
   precomputedRows,
   viewState,
@@ -75,6 +77,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
     terminalFilter,
     scheduleMode,
     weekStartIso,
+    sortBy = 'overtime',
     sortDirection,
     page,
     lastSelectedJobId,
@@ -118,12 +121,11 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       scheduleMode: 'holiday',
       weekStartIso: nextWeekStart,
     }));
-  const setSortDirection = (
-    updater: 'desc' | 'asc' | ((prev: 'desc' | 'asc') => 'desc' | 'asc')
-  ) =>
+  const setSortOption = (nextSortBy: OvertimeSortBy, nextDirection: 'desc' | 'asc') =>
     updateState((prev) => ({
       ...prev,
-      sortDirection: typeof updater === 'function' ? updater(prev.sortDirection) : updater,
+      sortBy: nextSortBy,
+      sortDirection: nextDirection,
     }));
   const setPage = (updater: number | ((prev: number) => number)) =>
     updateState((prev) => ({
@@ -139,7 +141,10 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
         selectedWeekReferenceIso,
         getOffDutyTime,
         getJobForDate,
-        { ignoreHolidays: scheduleMode === 'normal' }
+        {
+          ignoreHolidays: scheduleMode === 'normal',
+          getLongestBreak,
+        }
       ),
     [
       precomputedRows,
@@ -147,14 +152,17 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       selectedWeekReferenceIso,
       scheduleMode,
       getOffDutyTime,
+      getLongestBreak,
       getJobForDate,
     ]
   );
 
   const sortedRows = useMemo(
-    () => sortJobWeeklyOvertimeRows(computedRows, sortDirection),
-    [computedRows, sortDirection]
+    () => sortJobWeeklyOvertimeRows(computedRows, sortDirection, sortBy),
+    [computedRows, sortDirection, sortBy]
   );
+
+  const sortSelectValue = `${sortBy}:${sortDirection}`;
 
   const terminalOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -282,8 +290,8 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
             </p>
           </div>
 
-          <div className="flex w-full flex-col gap-2 sm:w-[520px] sm:shrink-0">
-            <div className="grid w-full grid-cols-[minmax(0,1fr)_136px] items-center gap-2 sm:flex sm:flex-nowrap">
+          <div className="flex w-full flex-col gap-2 sm:w-[528px] sm:shrink-0">
+            <div className="grid w-full grid-cols-[minmax(0,1fr)_144px] items-center gap-2 sm:flex sm:flex-nowrap">
               <div className="relative col-span-2 w-full sm:w-48 sm:shrink-0">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
@@ -332,22 +340,31 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+              <select
+                value={sortSelectValue}
+                onChange={(e) => {
+                  const [nextBy, nextDir] = e.target.value.split(':') as [
+                    OvertimeSortBy,
+                    'desc' | 'asc',
+                  ];
+                  setSortOption(nextBy, nextDir);
                   setPage(1);
                 }}
-                className="inline-flex h-11 w-[136px] shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 sm:h-9"
+                aria-label="Sort jobs"
+                className={`h-11 w-[144px] shrink-0 truncate rounded-md border bg-white px-2.5 text-base font-medium outline-none transition-colors focus:border-blue-600 dark:bg-slate-950 sm:h-9 sm:text-xs ${
+                  sortBy === 'break'
+                    ? 'border-blue-500 text-slate-900 dark:border-blue-500 dark:text-slate-100'
+                    : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                }`}
               >
-                <ArrowDownUp className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                <span className="whitespace-nowrap">
-                  {sortDirection === 'desc' ? 'Highest OT' : 'Lowest OT'}
-                </span>
-              </button>
+                <option value="overtime:desc">Highest OT</option>
+                <option value="overtime:asc">Lowest OT</option>
+                <option value="break:desc">Longest Break</option>
+                <option value="break:asc">Shortest Break</option>
+              </select>
             </div>
 
-            <div className="grid w-full grid-cols-[minmax(0,1fr)_136px] items-center gap-2">
+            <div className="grid w-full grid-cols-[minmax(0,1fr)_144px] items-center gap-2">
               <select
                 value={activeHolidayWeekOption?.weekStartIso ?? ''}
                 onChange={(e) => {
@@ -371,7 +388,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
               <div
                 role="group"
                 aria-label="Schedule mode"
-                className="inline-flex h-11 w-[136px] shrink-0 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950 sm:h-9"
+                className="inline-flex h-11 w-[144px] shrink-0 items-center rounded-md border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-950 sm:h-9"
               >
                 <button
                   type="button"
@@ -474,6 +491,9 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                       <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
                         (Normalized)
                       </span>
+                    </th>
+                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                      Longest Break
                     </th>
                   </tr>
                 </thead>
@@ -614,6 +634,22 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                           {item.paidDecimalFormatted && (
                             <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                               {item.paidDecimalFormatted}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div
+                            className={`font-mono text-sm font-semibold tabular-nums ${
+                              item.longestBreakMinutes !== null
+                                ? 'text-slate-900 dark:text-white'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {item.longestBreakFormatted}
+                          </div>
+                          {item.longestBreakPair && (
+                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {item.longestBreakPair}
                             </div>
                           )}
                         </td>
