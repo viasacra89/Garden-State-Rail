@@ -544,6 +544,7 @@ export default function App() {
         dayCode: row.dayCode,
         isHoliday: Boolean(row.usesHolidayTimetable),
         role: dateJob.role,
+        terminal: dateJob.terminal,
         targetDate: row.date,
         onDuty: row.onDuty,
         notes: dateJob.notes,

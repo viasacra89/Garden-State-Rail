@@ -222,7 +222,7 @@ const YARD_SYMBOL_TERMINAL_MAP: Record<string, string> = {
   YJ: 'JERSEY AVE YARD',
   YL: 'LONG BRANCH YARD',
   YM: 'MORRISVILLE YARD',
-  YN: 'NEWARK YARD',
+  YN: 'SUNNYSIDE YARD',
   YR: 'RARITAN YARD',
   YS: 'SUNNYSIDE YARD',
   YT: 'TRENTON YARD',
@@ -631,8 +631,12 @@ export function inferTerminalFromSymbol(
     return cleanCurrent === 'EXTRA YARD' ? 'EXTRA YARD' : 'EXTRA ASSIGNMENTS';
   }
 
-  const prefixMatch = sym.match(/^([A-Z]{2})-/);
+  const prefixMatch = sym.match(/^([A-Z]{2})(?:-|\d)/);
   const prefix = prefixMatch ? prefixMatch[1] : '';
+
+  if (prefix === 'YN') {
+    return 'SUNNYSIDE YARD';
+  }
 
   if (category === 'YARD') {
     if (prefix === 'YD') return 'DOVER YARD';
@@ -680,6 +684,10 @@ export function normalizeJobTerminal(
   if (category === 'EXTRA') {
     if (upper === 'EXTRA YARD' || upper === 'EXTRA ASSIGNMENTS') return upper;
     return 'EXTRA ASSIGNMENTS';
+  }
+
+  if (/^YN(?:-|\d)/.test(symUpper)) {
+    return 'SUNNYSIDE YARD';
   }
 
   // For standard road jobs, the 2-letter NJT symbol prefix unambiguously identifies the home station

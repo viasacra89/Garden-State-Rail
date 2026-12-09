@@ -129,6 +129,7 @@ export function jobHasAnyWorkingDutyTime(
     const offDuty = getOffDutyTime(r.assignment, {
       days: r.days,
       role: job.role,
+      terminal: job.terminal,
       targetDate,
       onDuty: r.onDuty,
       notes: job.notes,
@@ -141,6 +142,7 @@ export function jobHasAnyWorkingDutyTime(
     const offDuty = getOffDutyTime(h.assignment, {
       isHoliday: true,
       role: job.role,
+      terminal: job.terminal,
       targetDate,
       onDuty: h.onDuty,
       notes: job.notes,
@@ -210,6 +212,7 @@ export function computeJobWeeklyOvertimeRows(
         dayCode: row.dayCode,
         isHoliday: Boolean(row.usesHolidayTimetable),
         role: dateJob.role,
+        terminal: dateJob.terminal,
         targetDate: row.date,
         onDuty: row.onDuty,
         notes: dateJob.notes,

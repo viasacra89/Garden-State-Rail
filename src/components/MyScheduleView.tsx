@@ -66,6 +66,9 @@ interface MyScheduleViewProps {
       isHoliday?: boolean;
       targetDate?: string;
       role?: string;
+      terminal?: string;
+      isFirstTrain?: boolean;
+      isLastTrain?: boolean;
     }
   ) => ResolvedTrainLookup;
   getOffDutyTime: OffDutyLookupFn;
@@ -367,6 +370,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               dayCode: row.dayCode,
               isHoliday: Boolean(row.usesHolidayTimetable),
               role: dateJob.role,
+              terminal: dateJob.terminal,
               targetDate: row.date,
               onDuty: row.onDuty,
               notes: dateJob.notes,
@@ -537,13 +541,26 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
 
   const resolvedLegs = useMemo(() => {
     if (!resolvedToday || !myJob || useEffectiveFlagFallback) return [];
-    return legs.map((leg) => {
+    const activeJobForToday = effectiveMyJob ?? myJob;
+    const movementIndices: number[] = [];
+    legs.forEach((leg, idx) => {
+      if (leg.kind !== 'REPORT' && leg.kind !== 'INSTRUCTION') {
+        movementIndices.push(idx);
+      }
+    });
+    const firstMovementIdx = movementIndices[0] ?? -1;
+    const lastMovementIdx = movementIndices[movementIndices.length - 1] ?? -1;
+
+    return legs.map((leg, idx) => {
       const lookup = resolveAssignmentCode(leg.code, {
         service: activeServiceType,
         dayCode: resolvedToday.dayCode,
         isHoliday: Boolean(resolvedToday.usesHolidayTimetable),
         targetDate: resolvedToday.date,
-        role: myJob.role,
+        role: activeJobForToday.role,
+        terminal: activeJobForToday.terminal,
+        isFirstTrain: idx === firstMovementIdx,
+        isLastTrain: idx === lastMovementIdx,
       });
       const targetCode = lookup.train?.trainNumber || lookup.yardMove?.moveCode || leg.code;
       const otherCrewCount = findJobsWorkingTrain(allJobs, targetCode, {
@@ -557,6 +574,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     legs,
     resolvedToday,
     myJob,
+    effectiveMyJob,
     useEffectiveFlagFallback,
     allJobs,
     activeServiceType,
@@ -611,15 +629,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     if (resolvedToday.status === 'HOLIDAY_OFF') return 'Holiday';
     if (resolvedToday.status === 'RELIEF' || resolvedToday.status === 'UNSCHEDULED') return '—';
     if (useEffectiveFlagFallback) return 'Flag';
-    const activeNotes = effectiveMyJob?.notes ?? myJob.notes;
+    const activeJobForToday = effectiveMyJob ?? myJob;
     return getOffDutyTime(resolvedToday.assignment, {
       service: activeServiceType,
       dayCode: resolvedToday.dayCode,
       isHoliday: Boolean(resolvedToday.usesHolidayTimetable),
-      role: myJob.role,
+      role: activeJobForToday.role,
+      terminal: activeJobForToday.terminal,
       targetDate: resolvedToday.date,
       onDuty: resolvedToday.onDuty,
-      notes: activeNotes,
+      notes: activeJobForToday.notes,
     });
   }, [
     resolvedToday,
@@ -1453,6 +1472,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       : getOffDutyTime(r.assignment, {
           days: r.days,
           role: activeJob.role,
+          terminal: activeJob.terminal,
           targetDate: selectedDate,
           onDuty: r.onDuty,
           notes: activeJob.notes,
@@ -1475,6 +1495,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
       : getOffDutyTime(h.assignment, {
           isHoliday: true,
           role: activeJob.role,
+          terminal: activeJob.terminal,
           targetDate: selectedDate,
           onDuty: h.onDuty,
           notes: activeJob.notes,

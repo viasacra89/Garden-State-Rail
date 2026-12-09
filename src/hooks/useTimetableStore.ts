@@ -53,6 +53,7 @@ import {
   getStationLabelForCode,
   isKnownStationAffix,
   sliceTrainByStationCodes,
+  sliceTrainByTerminal,
   trimTrainToPassengerStations,
 } from '../utils/stationStopSlice';
 import {
@@ -568,7 +569,7 @@ export interface ResolvedTrainLookup {
 function getFixedDeadheadDurationMinutes(rawCode: string): number | null {
   const upper = rawCode.trim().toUpperCase();
   if (upper === 'DHNY' || upper === 'DHSS') {
-    return 60;
+    return 25;
   }
   return null;
 }
@@ -581,6 +582,7 @@ export type OffDutyLookupFn = (
     days?: DayCode[];
     isHoliday?: boolean;
     role?: string;
+    terminal?: string;
     targetDate?: string;
     onDuty?: string;
     notes?: string[];
@@ -1213,6 +1215,9 @@ export function useTimetableStore() {
         isHoliday?: boolean;
         targetDate?: string;
         role?: string;
+        terminal?: string;
+        isFirstTrain?: boolean;
+        isLastTrain?: boolean;
         skipExtras?: boolean;
       }
     ): ResolvedTrainLookup => {
@@ -1239,6 +1244,10 @@ export function useTimetableStore() {
       if (fixedDurationMinutes !== null) {
         const destCode = upper.replace(/^(DH|DT)/, '');
         const destName = getStationLabelForCode(destCode) || STATION_AFFIX_NAMES[destCode];
+        const durationLabel =
+          fixedDurationMinutes >= 60
+            ? `${Math.floor(fixedDurationMinutes / 60)}h ${String(fixedDurationMinutes % 60).padStart(2, '0')}m`
+            : `${fixedDurationMinutes}m`;
         return {
           rawCode,
           normalizedCode: upper,
@@ -1246,8 +1255,8 @@ export function useTimetableStore() {
           modifierNote: skipExtras
             ? null
             : destName
-              ? `Deadhead to ${destName} · 1h 00m`
-              : 'Deadhead · 1h 00m',
+              ? `Deadhead to ${destName} · ${durationLabel}`
+              : `Deadhead · ${durationLabel}`,
           fixedDurationMinutes,
           train: null,
           alternateVariants: [],
@@ -1256,7 +1265,27 @@ export function useTimetableStore() {
       }
 
       // Helper: slices matched train & alternates when 2-letter (or SEC) starting/ending station
-      // codes are present, and for TC role ensures first/last stops are passenger stations.
+      // codes are present, and for TC role ensures passenger station endpoints plus first train
+      // starting at the job's Terminal and last train ending at the job's Terminal.
+      const applyTcStopRules = (
+        train: TrainSchedule,
+        startMatched: boolean,
+        endMatched: boolean
+      ): TrainSchedule => {
+        if (!isTicketCollector) return train;
+        const passengerTrimmed = trimTrainToPassengerStations(train, {
+          trimStart: !startMatched,
+          trimEnd: !endMatched,
+        });
+        if (!options?.terminal || (!options?.isFirstTrain && !options?.isLastTrain)) {
+          return passengerTrimmed;
+        }
+        return sliceTrainByTerminal(passengerTrimmed, options.terminal, {
+          startAtTerminal: Boolean(options.isFirstTrain),
+          endAtTerminal: Boolean(options.isLastTrain),
+        }).train;
+      };
+
       const buildResolvedTrainResult = (
         primary: TrainSchedule,
         alternates: TrainSchedule[],
@@ -1268,23 +1297,21 @@ export function useTimetableStore() {
           deadhead
         );
         const primarySliced = sliceTrainByStationCodes(primary, startCode, endCode);
-        const primaryFinal = isTicketCollector
-          ? trimTrainToPassengerStations(primarySliced.train, {
-              trimStart: !primarySliced.startMatched,
-              trimEnd: !primarySliced.endMatched,
-            })
-          : primarySliced.train;
+        const primaryFinal = applyTcStopRules(
+          primarySliced.train,
+          primarySliced.startMatched,
+          primarySliced.endMatched
+        );
 
         const slicedAlternates = skipExtras
           ? []
           : alternates.map((alt) => {
               const altSliced = sliceTrainByStationCodes(alt, startCode, endCode);
-              return isTicketCollector
-                ? trimTrainToPassengerStations(altSliced.train, {
-                    trimStart: !altSliced.startMatched,
-                    trimEnd: !altSliced.endMatched,
-                  })
-                : altSliced.train;
+              return applyTcStopRules(
+                altSliced.train,
+                altSliced.startMatched,
+                altSliced.endMatched
+              );
             });
 
         const startStationName = skipExtras
@@ -1494,6 +1521,9 @@ export function useTimetableStore() {
         isHoliday?: boolean;
         targetDate?: string;
         role?: string;
+        terminal?: string;
+        isFirstTrain?: boolean;
+        isLastTrain?: boolean;
       }
     ): ResolvedTrainLookup => resolveAssignmentCodeInternal(rawCode, options),
     [resolveAssignmentCodeInternal]
@@ -1583,7 +1613,7 @@ export function useTimetableStore() {
             ? 'SUN'
             : 'WK';
       const { cacheKey: fileCacheKey } = getIndexesForDate(options?.targetDate);
-      const offDutyCacheKey = `${fileCacheKey}|${service}|${dayBucket}|${options?.isHoliday ? 1 : 0}|${normalizedRole}|${options?.onDuty || ''}|${assignment}`;
+      const offDutyCacheKey = `${fileCacheKey}|${service}|${dayBucket}|${options?.isHoliday ? 1 : 0}|${normalizedRole}|${options?.terminal || ''}|${options?.onDuty || ''}|${assignment}`;
 
       if (offDutyResolutionCache.has(offDutyCacheKey)) {
         const cached = offDutyResolutionCache.get(offDutyCacheKey);
@@ -1621,6 +1651,8 @@ export function useTimetableStore() {
           isHoliday: options?.isHoliday,
           targetDate: options?.targetDate,
           role: options?.role,
+          terminal: options?.terminal,
+          isLastTrain: trailingFixedMinutes === 0,
           skipExtras: true,
         });
 

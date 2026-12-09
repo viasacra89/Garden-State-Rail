@@ -9,6 +9,7 @@ import {
   getPendingEffectiveDateInfo,
   hasValidDutyTime,
   INCOMPLETE_CREW_BOARD_MESSAGE,
+  isNonTrainDirectiveToken,
   isProseYardInstruction,
   isSingleReportDirective,
   splitAssignmentTasks,
@@ -23,7 +24,15 @@ interface JobDetailDrawerProps {
   isMyJob: boolean;
   resolveAssignmentCode: (
     rawCode: string,
-    options?: { service?: TrainServiceType; dayCode?: DayCode; isHoliday?: boolean; role?: string }
+    options?: {
+      service?: TrainServiceType;
+      dayCode?: DayCode;
+      isHoliday?: boolean;
+      role?: string;
+      terminal?: string;
+      isFirstTrain?: boolean;
+      isLastTrain?: boolean;
+    }
   ) => ResolvedTrainLookup;
   getOffDutyTime: OffDutyLookupFn;
   onClose: () => void;
@@ -50,6 +59,8 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
     days?: DayCode[];
     holidayName?: string | null;
     ruleKey: string;
+    isFirstTrain?: boolean;
+    isLastTrain?: boolean;
   } | null>(null);
 
   const [holidayScheduleOpen, setHolidayScheduleOpen] = useState(false);
@@ -80,8 +91,11 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
     return resolveAssignmentCode(inspectedTrain.rawCode, {
       service: inspectedTrain.service,
       role: job?.role,
+      terminal: job?.terminal,
+      isFirstTrain: inspectedTrain.isFirstTrain,
+      isLastTrain: inspectedTrain.isLastTrain,
     });
-  }, [inspectedTrain, job?.role, resolveAssignmentCode]);
+  }, [inspectedTrain, job?.role, job?.terminal, resolveAssignmentCode]);
 
   if (!job) return null;
 
@@ -91,6 +105,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
     const computedOffDuty = getOffDutyTime(r.assignment, {
       days: r.days,
       role: job.role,
+      terminal: job.terminal,
       onDuty: r.onDuty,
       notes: job.notes,
     });
@@ -104,6 +119,7 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
     const computedOffDuty = getOffDutyTime(h.assignment, {
       isHoliday: true,
       role: job.role,
+      terminal: job.terminal,
       onDuty: h.onDuty,
       notes: job.notes,
     });
@@ -307,50 +323,64 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                           <div>{r.assignment || '—'}</div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
-                            {splitAssignmentTasks(r.assignment).map((trainCode, idx) => {
-                              const isWeekendOnly = r.days.every(
-                                (d) => d === 'SAT' || d === 'SUN'
-                              );
-                              const svc: TrainServiceType = isWeekendOnly
-                                ? 'WEEKEND_HOLIDAY'
-                                : 'WEEKDAY';
-                              const active =
-                                inspectedTrain?.rawCode === trainCode &&
-                                inspectedTrain?.ruleKey === r.id;
-                              return (
-                                <React.Fragment key={`${r.id}-${trainCode}-${idx}`}>
-                                  {idx > 0 && (
-                                    <span className="text-slate-400" aria-hidden="true">
-                                      -
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setInspectedTrain(
+                            {(() => {
+                              const tasks = splitAssignmentTasks(r.assignment);
+                              const movementIndices: number[] = [];
+                              tasks.forEach((tok, tIdx) => {
+                                if (!isNonTrainDirectiveToken(tok)) {
+                                  movementIndices.push(tIdx);
+                                }
+                              });
+                              const firstMovementIdx = movementIndices[0] ?? -1;
+                              const lastMovementIdx =
+                                movementIndices[movementIndices.length - 1] ?? -1;
+                              return tasks.map((trainCode, idx) => {
+                                const isWeekendOnly = r.days.every(
+                                  (d) => d === 'SAT' || d === 'SUN'
+                                );
+                                const svc: TrainServiceType = isWeekendOnly
+                                  ? 'WEEKEND_HOLIDAY'
+                                  : 'WEEKDAY';
+                                const active =
+                                  inspectedTrain?.rawCode === trainCode &&
+                                  inspectedTrain?.ruleKey === r.id;
+                                return (
+                                  <React.Fragment key={`${r.id}-${trainCode}-${idx}`}>
+                                    {idx > 0 && (
+                                      <span className="text-slate-400" aria-hidden="true">
+                                        -
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInspectedTrain(
+                                          active
+                                            ? null
+                                            : {
+                                                rawCode: trainCode,
+                                                service: svc,
+                                                days: r.days,
+                                                holidayName: null,
+                                                ruleKey: r.id,
+                                                isFirstTrain: idx === firstMovementIdx,
+                                                isLastTrain: idx === lastMovementIdx,
+                                              }
+                                        )
+                                      }
+                                      className={`rounded px-1 py-0.5 font-mono font-semibold underline-offset-2 transition-colors hover:underline ${
                                         active
-                                          ? null
-                                          : {
-                                              rawCode: trainCode,
-                                              service: svc,
-                                              days: r.days,
-                                              holidayName: null,
-                                              ruleKey: r.id,
-                                            }
-                                      )
-                                    }
-                                    className={`rounded px-1 py-0.5 font-mono font-semibold underline-offset-2 transition-colors hover:underline ${
-                                      active
-                                        ? 'bg-blue-700 text-white'
-                                        : 'text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
-                                    }`}
-                                    title={`Click to view station stops and other working jobs for ${trainCode}`}
-                                  >
-                                    {trainCode}
-                                  </button>
-                                </React.Fragment>
-                              );
-                            })}
+                                          ? 'bg-blue-700 text-white'
+                                          : 'text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
+                                      }`}
+                                      title={`Click to view station stops and other working jobs for ${trainCode}`}
+                                    >
+                                      {trainCode}
+                                    </button>
+                                  </React.Fragment>
+                                );
+                              });
+                            })()}
                           </div>
                         )}
                       </td>
@@ -529,42 +559,56 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
                               h.assignment || '—'
                             ) : (
                               <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
-                                {splitAssignmentTasks(h.assignment).map((trainCode, idx) => {
-                                  const active =
-                                    inspectedTrain?.rawCode === trainCode &&
-                                    inspectedTrain?.ruleKey === h.id;
-                                  return (
-                                    <React.Fragment key={`${h.id}-${trainCode}-${idx}`}>
-                                      {idx > 0 && (
-                                        <span className="text-slate-400" aria-hidden="true">
-                                          -
-                                        </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setInspectedTrain(
+                                {(() => {
+                                  const tasks = splitAssignmentTasks(h.assignment);
+                                  const movementIndices: number[] = [];
+                                  tasks.forEach((tok, tIdx) => {
+                                    if (!isNonTrainDirectiveToken(tok)) {
+                                      movementIndices.push(tIdx);
+                                    }
+                                  });
+                                  const firstMovementIdx = movementIndices[0] ?? -1;
+                                  const lastMovementIdx =
+                                    movementIndices[movementIndices.length - 1] ?? -1;
+                                  return tasks.map((trainCode, idx) => {
+                                    const active =
+                                      inspectedTrain?.rawCode === trainCode &&
+                                      inspectedTrain?.ruleKey === h.id;
+                                    return (
+                                      <React.Fragment key={`${h.id}-${trainCode}-${idx}`}>
+                                        {idx > 0 && (
+                                          <span className="text-slate-400" aria-hidden="true">
+                                            -
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setInspectedTrain(
+                                              active
+                                                ? null
+                                                : {
+                                                    rawCode: trainCode,
+                                                    service: 'WEEKEND_HOLIDAY',
+                                                    holidayName: h.holiday,
+                                                    ruleKey: h.id,
+                                                    isFirstTrain: idx === firstMovementIdx,
+                                                    isLastTrain: idx === lastMovementIdx,
+                                                  }
+                                            )
+                                          }
+                                          className={`rounded px-1 py-0.5 font-mono font-semibold underline-offset-2 transition-colors hover:underline ${
                                             active
-                                              ? null
-                                              : {
-                                                  rawCode: trainCode,
-                                                  service: 'WEEKEND_HOLIDAY',
-                                                  holidayName: h.holiday,
-                                                  ruleKey: h.id,
-                                                }
-                                          )
-                                        }
-                                        className={`rounded px-1 py-0.5 font-mono font-semibold underline-offset-2 transition-colors hover:underline ${
-                                          active
-                                            ? 'bg-blue-700 text-white'
-                                            : 'text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
-                                        }`}
-                                      >
-                                        {trainCode}
-                                      </button>
-                                    </React.Fragment>
-                                  );
-                                })}
+                                              ? 'bg-blue-700 text-white'
+                                              : 'text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
+                                          }`}
+                                        >
+                                          {trainCode}
+                                        </button>
+                                      </React.Fragment>
+                                    );
+                                  });
+                                })()}
                               </div>
                             )}
                           </td>

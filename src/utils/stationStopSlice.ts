@@ -72,6 +72,7 @@ const STATION_CODE_ALIASES: Record<string, string[]> = {
   YD: ['DOVER YARD', 'ORCHARD STREET', 'DOVER'],
   GN: ['GREAT NOTCH YARD', 'GREAT NOTCH YARD STUB'],
   SS: ['SUNNYSIDE YARD'],
+  YN: ['SUNNYSIDE YARD'],
   HU: ['HUDSON YARD'],
   HY: ['HUDSON YARD'],
   MM: ['MMC YARD (NJT - HL)', 'MMC YARD', 'SANFORDS (MMC)'],
@@ -510,5 +511,230 @@ export function trimTrainToPassengerStations(
     destination: cleanStationDisplayName(lastStop.station),
     arriveTime: lastStop.time,
     stops: trimmedStops,
+  };
+}
+
+const TERMINAL_STATION_CANDIDATES: Record<string, string[]> = {
+  'NEW YORK': ['PENN STATION NEW YORK', 'NEW YORK PENN STATION'],
+  SUNNYSIDE: ['PENN STATION NEW YORK', 'NEW YORK PENN STATION'],
+  'SUNNYSIDE YARD': ['PENN STATION NEW YORK', 'NEW YORK PENN STATION'],
+  NEWARK: ['NEWARK PENN STATION', 'NEWARK BROAD ST', 'NEWARK BROAD STREET'],
+  'NEWARK YARD': ['NEWARK PENN STATION', 'NEWARK BROAD ST', 'NEWARK BROAD STREET'],
+  HOBOKEN: ['HOBOKEN', 'HOBOKEN TERMINAL'],
+  'HOBOKEN YARD': ['HOBOKEN', 'HOBOKEN TERMINAL'],
+  TRENTON: ['TRENTON STATION', 'TRENTON TRANSIT CENTER', 'TRENTON'],
+  'TRENTON YARD': ['TRENTON STATION', 'TRENTON TRANSIT CENTER', 'TRENTON'],
+  MORRISVILLE: ['TRENTON STATION', 'TRENTON TRANSIT CENTER', 'TRENTON'],
+  'MORRISVILLE YARD': ['TRENTON STATION', 'TRENTON TRANSIT CENTER', 'TRENTON'],
+  DOVER: ['DOVER'],
+  'DOVER YARD': ['DOVER'],
+  'GREAT NOTCH': ['MONTCLAIR STATE UNIV', 'MONTCLAIR STATE UNIVERSITY', 'GREAT NOTCH'],
+  'PORT MORRIS': ['PORT MORRIS', 'LAKE HOPATCONG', 'NETCONG'],
+  'PORT MORRIS YARD': ['PORT MORRIS', 'LAKE HOPATCONG', 'NETCONG'],
+  'JERSEY AVE': ['JERSEY AVENUE', 'JERSEY AVE'],
+  'JERSEY AVE YARD': ['JERSEY AVENUE', 'JERSEY AVE'],
+  'JERSEY AVENUE': ['JERSEY AVENUE', 'JERSEY AVE'],
+  COUNTY: ['JERSEY AVENUE', 'JERSEY AVE', 'NEW BRUNSWICK'],
+  'COUNTY YARD': ['JERSEY AVENUE', 'JERSEY AVE', 'NEW BRUNSWICK'],
+  PHILADELPHIA: ['PHILADELPHIA 30TH ST', 'PHILADELPHIA 30TH STREET', '30TH STREET STATION'],
+  'ATLANTIC CITY': ['ATLANTIC CITY', 'ATLANTIC CITY RAIL TERMINAL'],
+  'ATLANTIC CITY YARD': ['ATLANTIC CITY', 'ATLANTIC CITY RAIL TERMINAL'],
+  'PRINCETON JCT': ['PRINCETON JCT', 'PRINCETON JUNCTION'],
+  SECAUCUS: ['SECAUCUS', 'SECAUCUS JUNCTION'],
+  CRANFORD: ['CRANFORD (NJT - RV)', 'CRANFORD'],
+  UNION: ['UNION STATION', 'UNION'],
+  'BAY HEAD': ['BAY HEAD'],
+  'BAY HEAD YARD': ['BAY HEAD'],
+  'LONG BRANCH': ['LONG BRANCH'],
+  'LONG BRANCH YARD': ['LONG BRANCH'],
+  RARITAN: ['RARITAN'],
+  'RARITAN YARD': ['RARITAN'],
+  'SOUTH AMBOY': ['SOUTH AMBOY'],
+  'SOUTH AMBOY YARD': ['SOUTH AMBOY'],
+};
+
+/**
+ * Returns ordered candidate timetable station names for a CrewJob terminal label
+ * (e.g. "DOVER" -> ["DOVER"], "NEWARK" -> ["NEWARK PENN STATION", "NEWARK BROAD ST", ...]).
+ */
+export function getStationCandidatesForTerminal(terminal: string): string[] {
+  const upper = terminal.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!upper) return [];
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    const key = normalizeWords(name);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    result.push(name);
+  };
+
+  const mapped = TERMINAL_STATION_CANDIDATES[upper];
+  if (mapped) {
+    mapped.forEach(add);
+  }
+
+  const withoutYard = upper.replace(/\s+YARD$/, '').trim();
+  if (withoutYard && withoutYard !== upper) {
+    const baseMapped = TERMINAL_STATION_CANDIDATES[withoutYard];
+    if (baseMapped) {
+      baseMapped.forEach(add);
+    }
+    add(withoutYard);
+  }
+
+  if (/^(?:[A-Z]{2}|SEC|M1)$/.test(upper)) {
+    getStationCandidatesForCode(upper).forEach(add);
+  }
+
+  add(upper);
+  return result;
+}
+
+/**
+ * Finds the stop index in `stops` matching a CrewJob terminal name.
+ * Prefers scheduled passenger stops (`isStop`) and `- DEPART` for START / `- ARRIVE` for END.
+ */
+export function findStopIndexForTerminal(
+  stops: TrainStop[],
+  terminal: string,
+  role: 'START' | 'END'
+): number {
+  const candidates = getStationCandidatesForTerminal(terminal);
+  if (candidates.length === 0 || stops.length === 0) return -1;
+
+  const normalizedStops = stops.map((s, idx) => normalizeStop(s, idx));
+
+  for (const cand of candidates) {
+    const matched = normalizedStops.filter((s) => stopMatchesCandidate(s, cand));
+    if (matched.length === 0) continue;
+
+    const passengerStops = matched.filter((s) => s.isStop);
+    const pool = passengerStops.length > 0 ? passengerStops : matched;
+
+    if (pool.length === 1) return pool[0].index;
+
+    if (role === 'START') {
+      const departRow = pool.find((s) => s.isDepart);
+      return departRow ? departRow.index : pool[0].index;
+    } else {
+      const arriveRow = pool.find((s) => s.isArrive);
+      return arriveRow ? arriveRow.index : pool[pool.length - 1].index;
+    }
+  }
+
+  return -1;
+}
+
+/**
+ * Slices a TrainSchedule so that a TC job's first train starts at the job's Terminal
+ * and/or last train ends at the job's Terminal (when that Terminal appears on the train's route).
+ * Never mutates the original TrainSchedule object.
+ */
+export function sliceTrainByTerminal(
+  train: TrainSchedule,
+  terminal: string | undefined | null,
+  options: { startAtTerminal?: boolean; endAtTerminal?: boolean }
+): SlicedTrainResult {
+  const startAtTerminal = Boolean(options.startAtTerminal);
+  const endAtTerminal = Boolean(options.endAtTerminal);
+
+  if (!terminal || (!startAtTerminal && !endAtTerminal) || train.stops.length < 2) {
+    return {
+      train,
+      isSliced: false,
+      startMatched: false,
+      endMatched: false,
+      startStationName: null,
+      endStationName: null,
+    };
+  }
+
+  const lastIdx = train.stops.length - 1;
+  const termStartIdx = startAtTerminal
+    ? findStopIndexForTerminal(train.stops, terminal, 'START')
+    : -1;
+  const termEndIdx = endAtTerminal
+    ? findStopIndexForTerminal(train.stops, terminal, 'END')
+    : -1;
+
+  let sliceStart = 0;
+  let sliceEnd = lastIdx;
+  let startMatched = false;
+  let endMatched = false;
+
+  if (startAtTerminal && endAtTerminal) {
+    // Single-movement-leg train: apply both only if terminal appears twice in valid order;
+    // otherwise respect an endpoint that already sits at the terminal, or anchor the start.
+    if (termStartIdx >= 0 && termEndIdx >= 0 && termStartIdx < termEndIdx) {
+      sliceStart = termStartIdx;
+      sliceEnd = termEndIdx;
+      startMatched = true;
+      endMatched = true;
+    } else if (termStartIdx === 0) {
+      startMatched = true;
+    } else if (termEndIdx === lastIdx) {
+      endMatched = true;
+    } else if (termStartIdx > 0 && termStartIdx < lastIdx) {
+      sliceStart = termStartIdx;
+      startMatched = true;
+    } else if (termEndIdx > 0 && termEndIdx < lastIdx) {
+      sliceEnd = termEndIdx;
+      endMatched = true;
+    }
+  } else if (startAtTerminal) {
+    if (termStartIdx >= 0 && termStartIdx < lastIdx) {
+      sliceStart = termStartIdx;
+      startMatched = true;
+    }
+  } else if (endAtTerminal) {
+    if (termEndIdx > 0 && termEndIdx <= lastIdx) {
+      sliceEnd = termEndIdx;
+      endMatched = true;
+    }
+  }
+
+  if ((!startMatched && !endMatched) || sliceStart >= sliceEnd) {
+    return {
+      train,
+      isSliced: false,
+      startMatched: false,
+      endMatched: false,
+      startStationName: null,
+      endStationName: null,
+    };
+  }
+
+  const isActuallySliced = sliceStart > 0 || sliceEnd < lastIdx;
+  if (!isActuallySliced) {
+    return {
+      train,
+      isSliced: false,
+      startMatched,
+      endMatched,
+      startStationName: startMatched ? cleanStationDisplayName(train.stops[0].station) : null,
+      endStationName: endMatched ? cleanStationDisplayName(train.stops[lastIdx].station) : null,
+    };
+  }
+
+  const slicedStops = train.stops.slice(sliceStart, sliceEnd + 1);
+  const firstStop = slicedStops[0];
+  const lastStop = slicedStops[slicedStops.length - 1];
+
+  return {
+    train: {
+      ...train,
+      origin: cleanStationDisplayName(firstStop.station),
+      departTime: firstStop.time,
+      destination: cleanStationDisplayName(lastStop.station),
+      arriveTime: lastStop.time,
+      stops: slicedStops,
+    },
+    isSliced: true,
+    startMatched,
+    endMatched,
+    startStationName: startMatched ? cleanStationDisplayName(firstStop.station) : null,
+    endStationName: endMatched ? cleanStationDisplayName(lastStop.station) : null,
   };
 }
