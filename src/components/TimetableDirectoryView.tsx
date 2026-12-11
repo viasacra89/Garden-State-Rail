@@ -440,66 +440,79 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {selectedHolidayName && (
-            <span
-              className="inline-flex h-11 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-sm font-semibold text-amber-800 whitespace-nowrap shrink-0 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300 sm:h-10 sm:text-xs"
-              title={`Holiday: ${selectedHolidayName}`}
-            >
-              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-              <span>Holiday · {selectedHolidayName}</span>
-            </span>
-          )}
+        <div className="flex h-11 w-full items-center justify-end gap-2 sm:h-10 lg:w-auto lg:shrink-0">
+          <div className="flex h-full min-w-0 flex-1 items-center justify-end lg:flex-initial">
+            {selectedHolidayName && (
+              <span
+                className="inline-flex h-full max-w-full items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300 sm:px-2.5 lg:max-w-[200px] xl:max-w-none"
+                title={`Holiday: ${selectedHolidayName}`}
+              >
+                <CalendarClock className="hidden h-3.5 w-3.5 shrink-0 sm:block" />
+                <span className="flex min-w-0 flex-col leading-none sm:hidden">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-amber-700/90 dark:text-amber-400/90">
+                    Holiday
+                  </span>
+                  <span className="mt-0.5 truncate text-[11px] font-semibold leading-tight">
+                    {selectedHolidayName}
+                  </span>
+                </span>
+                <span className="hidden truncate text-xs font-semibold sm:inline">
+                  Holiday · {selectedHolidayName}
+                </span>
+              </span>
+            )}
+          </div>
 
-          <button
-            type="button"
-            aria-pressed={selectedDate === todayStr}
-            onClick={() => applySelectedDate(todayStr)}
-            className={`h-11 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:text-xs ${
-              selectedDate === todayStr
-                ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
-                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
-            }`}
-          >
-            Today
-          </button>
+          <div className="flex h-full shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              aria-pressed={selectedDate === todayStr}
+              onClick={() => applySelectedDate(todayStr)}
+              className={`h-full rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+                selectedDate === todayStr
+                  ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              Today
+            </button>
 
-          <div className="relative flex h-11 items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950 sm:h-10">
-            <button
-              type="button"
-              onClick={() => applySelectedDate(addDays(selectedDate, -1))}
-              aria-label="Previous day"
-              className="flex h-full w-10 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDateCalendarOpen((prev) => {
-                  const next = !prev;
-                  if (next) {
-                    const dt = parseISODate(selectedDate);
-                    setCalendarMonth({ year: dt.getFullYear(), month: dt.getMonth() });
-                  }
-                  return next;
-                });
-              }}
-              aria-haspopup="dialog"
-              aria-expanded={dateCalendarOpen}
-              aria-label={`Select train schedule date (${formattedSelectedDate})`}
-              className="flex h-full min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-3 font-mono text-base font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:text-xs"
-            >
-              {formattedSelectedDate}
-            </button>
-            <button
-              type="button"
-              onClick={() => applySelectedDate(addDays(selectedDate, 1))}
-              aria-label="Next day"
-              className="flex h-full w-10 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+            <div className="relative flex h-full items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
+              <button
+                type="button"
+                onClick={() => applySelectedDate(addDays(selectedDate, -1))}
+                aria-label="Previous day"
+                className="flex h-full w-8 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDateCalendarOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      const dt = parseISODate(selectedDate);
+                      setCalendarMonth({ year: dt.getFullYear(), month: dt.getMonth() });
+                    }
+                    return next;
+                  });
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={dateCalendarOpen}
+                aria-label={`Select train schedule date (${formattedSelectedDate})`}
+                className="flex h-full min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-2 font-mono text-xs font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:px-3"
+              >
+                {formattedSelectedDate}
+              </button>
+              <button
+                type="button"
+                onClick={() => applySelectedDate(addDays(selectedDate, 1))}
+                aria-label="Next day"
+                className="flex h-full w-8 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
 
               {dateCalendarOpen && (
                 <>
@@ -510,7 +523,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                   <div
                     role="dialog"
                     aria-label="Choose train schedule date"
-                    className="absolute left-0 top-12 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white p-3 shadow-lg sm:left-auto sm:right-0 dark:border-slate-700 dark:bg-slate-900"
+                    className="absolute right-0 top-12 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white p-3 shadow-lg dark:border-slate-700 dark:bg-slate-900"
                   >
                     <div className="mb-2.5 flex items-center justify-between gap-2">
                       <button
@@ -589,6 +602,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
               )}
             </div>
           </div>
+        </div>
       </div>
 
       {/* PASSENGER & EQUIPMENT TRAINS MASTER-DETAIL */}
