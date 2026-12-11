@@ -51,6 +51,15 @@
   .overflow-y-auto {
     -webkit-overflow-scrolling: touch;
   }
+
+  /* Prevent iOS/iPadOS Safari auto-zoom on form controls without affecting desktop/Android sizing */
+  @supports (-webkit-touch-callout: none) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
+    select,
+    textarea {
+      font-size: max(16px, 1em);
+    }
+  }
 }
 
 @layer utilities {

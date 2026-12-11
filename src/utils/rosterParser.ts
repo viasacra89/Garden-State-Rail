@@ -29,10 +29,37 @@ interface DetectedColumns {
 
 const RANK_TOKEN_RE = /^\d{1,5}$/;
 const EMP_NO_TOKEN_RE = /^\d{4,7}$/;
+const MONTH_NAME_TO_NUM: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
 const DATE_TOKEN_RE =
-  /^(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})$/i;
+  /^(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})$/i;
 const DATE_EXTRACT_RE =
-  /\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})\b/i;
+  /\b(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{2,4}|\d{1,2}[-\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?[-\s]\d{2,4})\b/i;
 const STATUS_CODE_RE = /^(?:[DFRNL*]|\([DFRNL*]\))$/i;
 
 const LINE_FALLBACK_RE =
@@ -46,15 +73,98 @@ function cleanEmployeeName(raw: string): string {
   return normalizeSpaces(raw);
 }
 
+function expandTwoDigitYear(rawYear: string): number {
+  const num = parseInt(rawYear, 10);
+  if (rawYear.length === 2) {
+    return num >= 40 ? 1900 + num : 2000 + num;
+  }
+  return num;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+export function parseSeniorityDateParts(
+  raw?: string
+): { year: number; month: number; day: number } | null {
+  if (!raw) return null;
+  const trimmed = normalizeSpaces(raw).replace(/\s*([/-])\s*/g, '$1');
+  if (!trimmed) return null;
+
+  // YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD
+  const isoMatch = trimmed.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/);
+  if (isoMatch) {
+    const year = parseInt(isoMatch[1], 10);
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    if (isValidCalendarDate(year, month, day)) return { year, month, day };
+  }
+
+  // MM/DD/YYYY, M/D/YY, MM-DD-YYYY, MM.DD.YYYY
+  const mdyMatch = trimmed.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
+  if (mdyMatch) {
+    let month = parseInt(mdyMatch[1], 10);
+    let day = parseInt(mdyMatch[2], 10);
+    const year = expandTwoDigitYear(mdyMatch[3]);
+    if (month > 12 && day >= 1 && day <= 12) {
+      const swap = month;
+      month = day;
+      day = swap;
+    }
+    if (isValidCalendarDate(year, month, day)) return { year, month, day };
+  }
+
+  // Month DD, YYYY (e.g. "May 14, 2018", "Sept. 4, 05")
+  const namedMdy = trimmed.match(
+    /^([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{2,4})$/
+  );
+  if (namedMdy) {
+    const month = MONTH_NAME_TO_NUM[namedMdy[1].toLowerCase()];
+    const day = parseInt(namedMdy[2], 10);
+    const year = expandTwoDigitYear(namedMdy[3]);
+    if (month && isValidCalendarDate(year, month, day)) return { year, month, day };
+  }
+
+  // DD-Mon-YY / DD Mon YYYY (e.g. "14-May-18", "4 Jun 1998")
+  const namedDmy = trimmed.match(
+    /^(\d{1,2})[-\s]([A-Za-z]+)\.?(?:[-\s])(\d{2,4})$/
+  );
+  if (namedDmy) {
+    const day = parseInt(namedDmy[1], 10);
+    const month = MONTH_NAME_TO_NUM[namedDmy[2].toLowerCase()];
+    const year = expandTwoDigitYear(namedDmy[3]);
+    if (month && isValidCalendarDate(year, month, day)) return { year, month, day };
+  }
+
+  return null;
+}
+
+export function formatSeniorityDate(raw?: string): string {
+  if (!raw) return '';
+  const parts = parseSeniorityDateParts(raw);
+  if (!parts) return raw.trim();
+  const mm = String(parts.month).padStart(2, '0');
+  const dd = String(parts.day).padStart(2, '0');
+  return `${mm}/${dd}/${parts.year}`;
+}
+
 function extractDateFromText(raw: string): string | undefined {
   const cleaned = normalizeSpaces(raw);
   if (!cleaned) return undefined;
   const direct = cleaned.match(DATE_EXTRACT_RE);
-  if (direct) return direct[1];
+  if (direct) return formatSeniorityDate(direct[1]);
   // Handle spaces around slashes/hyphens from split PDF runs (e.g. "05 / 14 / 2018")
   const compactDelims = cleaned.replace(/\s*([/-])\s*/g, '$1');
   const compactMatch = compactDelims.match(DATE_EXTRACT_RE);
-  return compactMatch ? compactMatch[1] : undefined;
+  return compactMatch ? formatSeniorityDate(compactMatch[1]) : undefined;
 }
 
 function looksLikeHeaderRow(rowTextUpper: string): boolean {
@@ -245,7 +355,7 @@ function parseEntryFromRowItems(
       const token = normalizeSpaces(item.str);
       if (!token || STATUS_CODE_RE.test(token)) continue;
       if (DATE_TOKEN_RE.test(token)) {
-        dateCandidates.push({ x: item.x, value: token });
+        dateCandidates.push({ x: item.x, value: formatSeniorityDate(token) });
       } else {
         const extracted = extractDateFromText(token);
         if (extracted) {

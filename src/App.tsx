@@ -254,14 +254,22 @@ export default function App() {
     uiSnapshotRef.current = nextSnapshot;
     if (typeof window === 'undefined' || !window.history) return;
     const seq = historySeqRef.current++;
-    window.history.pushState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+    try {
+      window.history.pushState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+    } catch {
+      // ignore History API restrictions in sandboxed / private WebViews
+    }
   }, []);
 
   const replaceUiSnapshot = useCallback((nextSnapshot: AppUiSnapshot) => {
     uiSnapshotRef.current = nextSnapshot;
     if (typeof window === 'undefined' || !window.history) return;
     const seq = historySeqRef.current++;
-    window.history.replaceState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+    try {
+      window.history.replaceState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
+    } catch {
+      // ignore History API restrictions in sandboxed / private WebViews
+    }
   }, []);
 
   const applySnapshotFromHistory = useCallback((nextSnapshot: AppUiSnapshot) => {
@@ -282,7 +290,11 @@ export default function App() {
     overlayDepthRef.current = 0;
     if (typeof window === 'undefined' || !window.history) return;
     expectedInternalPopRef.current += 1;
-    window.history.go(-pops);
+    try {
+      window.history.go(-pops);
+    } catch {
+      expectedInternalPopRef.current = Math.max(0, expectedInternalPopRef.current - 1);
+    }
   }, []);
 
   const openSidebar = useCallback(() => {
@@ -314,16 +326,20 @@ export default function App() {
       if (tabDepthRef.current === 1 && window.history.length <= 1) {
         const rootSeq = historySeqRef.current++;
         const currentSeq = historySeqRef.current++;
-        window.history.replaceState(
-          createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
-          '',
-          getCurrentBaseUrl()
-        );
-        window.history.pushState(
-          createScreenHistoryState(uiSnapshotRef.current, currentSeq),
-          '',
-          getCurrentBaseUrl()
-        );
+        try {
+          window.history.replaceState(
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
+            '',
+            getCurrentBaseUrl()
+          );
+          window.history.pushState(
+            createScreenHistoryState(uiSnapshotRef.current, currentSeq),
+            '',
+            getCurrentBaseUrl()
+          );
+        } catch {
+          // ignore History API restrictions
+        }
       }
     } else {
       if (existing) {
@@ -331,25 +347,29 @@ export default function App() {
       }
       tabDepthRef.current = uiSnapshotRef.current.tab === DEFAULT_TAB ? 0 : 1;
       overlayDepthRef.current = 0;
-      if (tabDepthRef.current === 1 && window.history.length <= 1) {
-        const rootSeq = historySeqRef.current++;
-        const currentSeq = historySeqRef.current++;
-        window.history.replaceState(
-          createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
-          '',
-          getCurrentBaseUrl()
-        );
-        window.history.pushState(
-          createScreenHistoryState(uiSnapshotRef.current, currentSeq),
-          '',
-          getCurrentBaseUrl()
-        );
-      } else {
-        window.history.replaceState(
-          createScreenHistoryState(uiSnapshotRef.current, historySeqRef.current++),
-          '',
-          getCurrentBaseUrl()
-        );
+      try {
+        if (tabDepthRef.current === 1 && window.history.length <= 1) {
+          const rootSeq = historySeqRef.current++;
+          const currentSeq = historySeqRef.current++;
+          window.history.replaceState(
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
+            '',
+            getCurrentBaseUrl()
+          );
+          window.history.pushState(
+            createScreenHistoryState(uiSnapshotRef.current, currentSeq),
+            '',
+            getCurrentBaseUrl()
+          );
+        } else {
+          window.history.replaceState(
+            createScreenHistoryState(uiSnapshotRef.current, historySeqRef.current++),
+            '',
+            getCurrentBaseUrl()
+          );
+        }
+      } catch {
+        // ignore History API restrictions
       }
     }
 
@@ -679,10 +699,7 @@ export default function App() {
       overtimeTargetDate,
       timetable.getOffDutyTime,
       store.getJobForDate,
-      {
-        ignoreHolidays: overtimeViewState.scheduleMode === 'normal',
-        getLongestBreak: timetable.getLongestBreak,
-      }
+      { ignoreHolidays: overtimeViewState.scheduleMode === 'normal' }
     );
   }, [
     shouldComputeOvertime,
@@ -690,7 +707,6 @@ export default function App() {
     overtimeTargetDate,
     overtimeViewState.scheduleMode,
     timetable.getOffDutyTime,
-    timetable.getLongestBreak,
     store.getJobForDate,
   ]);
   const navigateToTab = useCallback(
@@ -847,14 +863,31 @@ export default function App() {
     [handleSelectDivision, store.setSelectedJobId]
   );
 
+  const [scheduleDateTarget, setScheduleDateTarget] = useState<{
+    date: string;
+    seq: number;
+  } | null>(null);
+
   const handleSelectJobInSchedule = useCallback(
-    (job: CrewJob) => {
+    (job: CrewJob, targetDate?: string) => {
       const targetDiv = job.division || 'hoboken';
+      const matchedPooledJob =
+        store.pooledJobs.find((j) => j.id === job.id) ||
+        store.pooledJobs.find(
+          (j) =>
+            (j.division || 'hoboken') === targetDiv &&
+            j.symbol.trim().toUpperCase() === job.symbol.trim().toUpperCase() &&
+            j.role.trim().toUpperCase() === job.role.trim().toUpperCase()
+        );
+      const resolvedJobId = matchedPooledJob?.id || job.id;
       handleSelectDivision(targetDiv);
-      store.setSelectedJobId(job.id, targetDiv);
-      navigateToTab('schedule', { resetTargetScroll: true });
+      store.setSelectedJobId(resolvedJobId, targetDiv);
+      if (targetDate) {
+        setScheduleDateTarget((prev) => ({ date: targetDate, seq: (prev?.seq ?? 0) + 1 }));
+      }
+      navigateToTab('schedule', { resetTargetScroll: true, closeDetailJob: true });
     },
-    [handleSelectDivision, store.setSelectedJobId, navigateToTab]
+    [store.pooledJobs, handleSelectDivision, store.setSelectedJobId, navigateToTab]
   );
 
   const handleViewJobInSchedule = useCallback(
@@ -883,6 +916,7 @@ export default function App() {
     rosterStore.clearRoster();
     void clearAllRawSourceFiles();
     setDetailJobId(null);
+    setScheduleDateTarget(null);
     if (uiSnapshotRef.current.detailJobId !== null) {
       uiSnapshotRef.current = { ...uiSnapshotRef.current, detailJobId: null };
       popCurrentOverlays();
@@ -1582,6 +1616,7 @@ export default function App() {
                 onSelectJobDetail={handleSelectJobDetail}
                 onOpenImport={handleOpenImport}
                 getJobForDate={store.getJobForDate}
+                externalDateTarget={scheduleDateTarget}
                 isLoading={store.isLoading}
               />
             </div>
@@ -1593,8 +1628,10 @@ export default function App() {
                 trains={timetable.trains}
                 yardMoves={timetable.yardMoves}
                 jobs={store.pooledJobs}
+                getTrainsForDate={timetable.getTrainsForDate}
+                getJobsForDate={store.getJobsForDate}
                 resolveAssignmentCode={timetable.resolveAssignmentCode}
-                onSelectJobDetail={handleSelectJobDetail}
+                onSelectJobInSchedule={handleSelectJobInSchedule}
                 onOpenImport={handleOpenImport}
                 isLoading={timetable.isLoading}
               />
@@ -1607,7 +1644,6 @@ export default function App() {
                 allJobs={store.pooledJobs}
                 todayIso={store.todayIso}
                 getOffDutyTime={timetable.getOffDutyTime}
-                getLongestBreak={timetable.getLongestBreak}
                 getJobForDate={store.getJobForDate}
                 precomputedRows={precomputedOvertimeRows}
                 viewState={overtimeViewState}

@@ -87,6 +87,11 @@ const REGULAR_SERVICE_HOLIDAYS = new Set([
   "new year's eve",
 ]);
 
+export function isRegularServiceHoliday(holidayName?: string | null): boolean {
+  if (!holidayName) return false;
+  return REGULAR_SERVICE_HOLIDAYS.has(canonicalizeHolidayName(holidayName).toLowerCase());
+}
+
 export function getHolidaysForYear(year: number): HolidayDateEntry[] {
   const cached = HOLIDAYS_BY_YEAR_CACHE.get(year);
   if (cached) return cached;
@@ -861,7 +866,7 @@ export function splitAssignmentTasks(assignment: string): string[] {
   );
   return masked
     .split('-')
-    .map((p) => p.replaceAll(PHONE_HYPHEN_SENTINEL, '-').trim())
+    .map((p) => p.split(PHONE_HYPHEN_SENTINEL).join('-').trim())
     .filter(Boolean);
 }
 

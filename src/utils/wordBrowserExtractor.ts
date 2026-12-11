@@ -414,9 +414,37 @@ function extractPagesFromLegacyDocBinary(arrayBuffer: ArrayBuffer): WordPage[] {
   return [{ pageNumber: 1, rows }];
 }
 
+function decodeBufferText(buffer: ArrayBuffer | Uint8Array, encoding: 'utf-8' | 'latin1'): string {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (typeof TextDecoder === 'function') {
+    try {
+      return new TextDecoder(encoding).decode(bytes);
+    } catch {
+      if (encoding === 'latin1') {
+        try {
+          return new TextDecoder('windows-1252').decode(bytes);
+        } catch {
+          // fall through to manual decode
+        }
+      }
+    }
+  }
+  let out = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    out += String.fromCharCode(...Array.from(slice));
+  }
+  return out;
+}
+
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
+    try {
+      return await file.arrayBuffer();
+    } catch {
+      // Fall through to FileReader for older mobile WebViews / content URIs
+    }
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -440,10 +468,10 @@ async function extractWordPages(
   }
 
   // RTF file saved with .doc extension
-  const headText = new TextDecoder('latin1').decode(header);
+  const headText = decodeBufferText(header, 'latin1');
   if (headText.startsWith('{\\rtf')) {
     onProgress?.(1, 2);
-    const fullStr = new TextDecoder('latin1').decode(arrayBuffer);
+    const fullStr = decodeBufferText(arrayBuffer, 'latin1');
     const pages = extractPagesFromRtf(fullStr);
     onProgress?.(2, 2);
     return { pages, headerRows: [], isLegacyBinaryDoc: false };
@@ -459,7 +487,7 @@ async function extractWordPages(
 
   // Fallback: plain UTF-8 text saved as .doc
   onProgress?.(1, 2);
-  const plainText = normalizeWordTypography(new TextDecoder('utf-8').decode(arrayBuffer));
+  const plainText = normalizeWordTypography(decodeBufferText(arrayBuffer, 'utf-8'));
   const rows: WordRow[] = plainText
     .split(/\r?\n/)
     .map((line) => {

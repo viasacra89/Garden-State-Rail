@@ -18,6 +18,7 @@ import {
   deleteRawSourceFile,
   getAllRawSourceFiles,
   saveRawSourceFile,
+  storedRecordHasBytes,
   storedRecordToFile,
   StoredRawFileRecord,
 } from './rawFileStorage';
@@ -33,7 +34,7 @@ export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
 export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.10';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;
@@ -141,10 +142,11 @@ export interface VersionReloadResult {
 export async function reloadAllFilesForNewVersion(
   params: VersionReloadParams
 ): Promise<VersionReloadResult> {
-  const records = await getAllRawSourceFiles();
+  const allRecords = await getAllRawSourceFiles();
   if (params.isAborted()) {
     return { aborted: true, reloadedCount: 0, failedCount: 0 };
   }
+  const records = allRecords.filter((r) => storedRecordHasBytes(r));
 
   const crewBoardRecords = records
     .filter((r) => r.category === 'crewboard' || r.category === 'scheduled_crewboard')

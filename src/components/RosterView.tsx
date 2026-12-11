@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { RosterDocument, RosterEntry } from '../types/roster';
+import { formatSeniorityDate, parseSeniorityDateParts } from '../utils/rosterParser';
 
 const ROSTER_PAGE_SIZE = 50;
 
@@ -37,31 +38,14 @@ function normalizeForSearch(value: string): string {
 }
 
 function parseSeniorityDateMs(raw?: string): number | null {
+  const parts = parseSeniorityDateParts(raw);
+  if (parts) {
+    const ts = Date.UTC(parts.year, parts.month - 1, parts.day);
+    return Number.isFinite(ts) ? ts : null;
+  }
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-
-  const slashOrDash = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
-  if (slashOrDash) {
-    const month = parseInt(slashOrDash[1], 10);
-    const day = parseInt(slashOrDash[2], 10);
-    let year = parseInt(slashOrDash[3], 10);
-    if (slashOrDash[3].length === 2) {
-      year += year >= 50 ? 1900 : 2000;
-    }
-    const ts = Date.UTC(year, month - 1, day);
-    return Number.isFinite(ts) ? ts : null;
-  }
-
-  const iso = trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
-  if (iso) {
-    const year = parseInt(iso[1], 10);
-    const month = parseInt(iso[2], 10);
-    const day = parseInt(iso[3], 10);
-    const ts = Date.UTC(year, month - 1, day);
-    return Number.isFinite(ts) ? ts : null;
-  }
-
   const parsed = Date.parse(trimmed);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -85,8 +69,10 @@ function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
   const safeName = String(entry.name ?? '');
   const normalizedName = normalizeForSearch(safeName);
   const compactName = safeName.toLowerCase();
+  const formattedDate = formatSeniorityDate(entry.seniorityDate).toLowerCase();
+  const unpaddedDate = formattedDate.replace(/\b0(\d)/g, '$1');
   const rawDate = String(entry.seniorityDate ?? '').toLowerCase();
-  const normalizedDate = normalizeForSearch(rawDate);
+  const normalizedDate = normalizeForSearch(formattedDate || rawDate);
 
   return tokens.every(
     (token) =>
@@ -95,6 +81,8 @@ function matchesRosterQuery(entry: RosterEntry, rawQuery: string): boolean {
       empStr.includes(token) ||
       normalizedName.includes(token) ||
       compactName.includes(token) ||
+      formattedDate.includes(token) ||
+      unpaddedDate.includes(token) ||
       rawDate.includes(token) ||
       normalizedDate.includes(token)
   );
@@ -349,7 +337,7 @@ export const RosterView: React.FC<RosterViewProps> = React.memo(({
                         {entry.employeeNumber}
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300 sm:px-4">
-                        {entry.seniorityDate || '—'}
+                        {formatSeniorityDate(entry.seniorityDate) || '—'}
                       </td>
                     </tr>
                   ))}

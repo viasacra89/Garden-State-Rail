@@ -47,6 +47,7 @@ import {
   makeRawFileKey,
   pruneRawSourceFilesByCategories,
   saveRawSourceFile,
+  storedRecordHasBytes,
   storedRecordToFile,
 } from '../utils/rawFileStorage';
 import {
@@ -1895,17 +1896,15 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
 
   const jobForDateCache = useMemo(
     () =>
-      new Map<string, { byId: Map<string, CrewJob>; bySymRole: Map<string, CrewJob> }>(),
+      new Map<
+        string,
+        { list: CrewJob[]; byId: Map<string, CrewJob>; bySymRole: Map<string, CrewJob> }
+      >(),
     [pooledDb.files, pooledDb.bulletins, nowDate]
   );
 
-  // Resolve any specific job on a target calendar date (activates scheduled Crew Board files & Bulletins on their effective date)
-  const getJobForDate = useCallback(
-    (job: CrewJob, isoDate: string): CrewJob => {
-      const hasMultiDatedFiles =
-        pooledDb.files.hoboken.length > 1 || pooledDb.files.newark.length > 1;
-      if (!hasMultiDatedFiles && pooledDb.bulletins.length === 0) return job;
-
+  const getDateJobsCacheEntry = useCallback(
+    (isoDate: string) => {
       let entry = jobForDateCache.get(isoDate);
       if (!entry) {
         const effectiveList = computeEffectivePooledJobsFromFiles(
@@ -1922,9 +1921,33 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
           byId.set(j.id, j);
           bySymRole.set(makeSymbolRoleKey(j.symbol, j.role), j);
         }
-        entry = { byId, bySymRole };
+        entry = { list: effectiveList, byId, bySymRole };
         jobForDateCache.set(isoDate, entry);
       }
+      return entry;
+    },
+    [pooledDb.files, pooledDb.bulletins, nowDate, jobForDateCache]
+  );
+
+  const getJobsForDate = useCallback(
+    (isoDate: string): CrewJob[] => {
+      const hasMultiDatedFiles =
+        pooledDb.files.hoboken.length > 1 || pooledDb.files.newark.length > 1;
+      if (!hasMultiDatedFiles && pooledDb.bulletins.length === 0) return pooledJobs;
+      if (isoDate === todayIso) return pooledJobs;
+      return getDateJobsCacheEntry(isoDate).list;
+    },
+    [pooledDb.files, pooledDb.bulletins, pooledJobs, todayIso, getDateJobsCacheEntry]
+  );
+
+  // Resolve any specific job on a target calendar date (activates scheduled Crew Board files & Bulletins on their effective date)
+  const getJobForDate = useCallback(
+    (job: CrewJob, isoDate: string): CrewJob => {
+      const hasMultiDatedFiles =
+        pooledDb.files.hoboken.length > 1 || pooledDb.files.newark.length > 1;
+      if (!hasMultiDatedFiles && pooledDb.bulletins.length === 0) return job;
+
+      const entry = getDateJobsCacheEntry(isoDate);
 
       return (
         entry.byId.get(job.id) ||
@@ -1932,7 +1955,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
         job
       );
     },
-    [pooledDb.files, pooledDb.bulletins, nowDate, jobForDateCache]
+    [pooledDb.files, pooledDb.bulletins, getDateJobsCacheEntry]
   );
 
   // Derived per-source views for the two Crew Board sources (each holding up to 2 effective-dated files)
@@ -2215,12 +2238,17 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
       for (const scheduled of due) {
         if (promotingScheduledIdsRef.current.has(scheduled.id)) continue;
         promotingScheduledIdsRef.current.add(scheduled.id);
+        const seqAtStart = mutationSeqRef.current;
+        const isStillScheduled = () =>
+          mutationSeqRef.current === seqAtStart &&
+          scheduledCrewBoardsRef.current[div].some((f) => f.id === scheduled.id);
         void (async () => {
           try {
             const record = await getRawSourceFile(
               makeRawFileKey('scheduled_crewboard', scheduled.id, div)
             );
-            if (!record) {
+            if (!isStillScheduled()) return;
+            if (!record || !storedRecordHasBytes(record)) {
               setScheduledCrewBoards((prev) => ({
                 ...prev,
                 [div]: prev[div].filter((f) => f.id !== scheduled.id),
@@ -2229,6 +2257,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
             }
             const file = storedRecordToFile(record);
             const extracted = await extractUploadedCrewBoardFile(file);
+            if (!isStillScheduled()) return;
             if (extracted.jobs.length > 0) {
               const res = importSourceJobs(
                 div,
@@ -2272,21 +2301,21 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     hasHydratedIdbRef.current = true;
     setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('crewboard', fileId, source));
-    const divisionNowEmpty =
-      pooledDbRef.current.files[source].filter((f) => f.id !== fileId).length === 0;
-    setPooledDb((prev) => {
-      const remainingSourceFiles = prev.files[source].filter((f) => f.id !== fileId);
-      const next = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        files: {
-          ...prev.files,
-          [source]: remainingSourceFiles,
-        },
-      };
-      pooledDbRef.current = next;
-      return next;
-    });
+    const current = pooledDbRef.current;
+    const remainingSourceFiles = current.files[source].filter((f) => f.id !== fileId);
+    const divisionNowEmpty = remainingSourceFiles.length === 0;
+    const nextDb: PooledCrewBoardDatabase = {
+      ...current,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      files: {
+        ...current.files,
+        [source]: remainingSourceFiles,
+      },
+    };
+    pooledDbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistPooledDbSnapshot(nextDb);
+    setPooledDb(nextDb);
     if (divisionNowEmpty) {
       setSelectedJobByDivision((prev) => ({
         ...prev,
@@ -2302,6 +2331,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
   }, []);
 
   const removeScheduledSourceFile = useCallback((source: DivisionId, fileId: string) => {
+    mutationSeqRef.current += 1;
     void deleteRawSourceFile(makeRawFileKey('scheduled_crewboard', fileId, source));
     const next = {
       ...scheduledCrewBoardsRef.current,
@@ -2407,15 +2437,16 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     hasHydratedIdbRef.current = true;
     setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('bulletin', bulletinId));
-    setPooledDb((prev) => {
-      const next = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        bulletins: prev.bulletins.filter((b) => b.id !== bulletinId),
-      };
-      pooledDbRef.current = next;
-      return next;
-    });
+    const current = pooledDbRef.current;
+    const nextDb: PooledCrewBoardDatabase = {
+      ...current,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      bulletins: current.bulletins.filter((b) => b.id !== bulletinId),
+    };
+    pooledDbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistPooledDbSnapshot(nextDb);
+    setPooledDb(nextDb);
   }, []);
 
   const markBulletinFilenameIfInactive = useCallback(
@@ -2519,18 +2550,19 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     setIsLoading(false);
     void deleteRawSourceFilesByPrefix(`crewboard:${source}:`);
     void deleteRawSourceFilesByPrefix(`scheduled_crewboard:${source}:`);
-    setPooledDb((prev) => {
-      const next = {
-        ...prev,
-        schemaVersion: CREWBOARD_SCHEMA_VERSION,
-        files: {
-          ...prev.files,
-          [source]: [],
-        },
-      };
-      pooledDbRef.current = next;
-      return next;
-    });
+    const current = pooledDbRef.current;
+    const nextDb: PooledCrewBoardDatabase = {
+      ...current,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      files: {
+        ...current.files,
+        [source]: [],
+      },
+    };
+    pooledDbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistPooledDbSnapshot(nextDb);
+    setPooledDb(nextDb);
     const nextSched = {
       ...scheduledCrewBoardsRef.current,
       [source]: [],
@@ -2642,6 +2674,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     isLoading,
     todayIso,
     getJobForDate,
+    getJobsForDate,
     setSelectedJobId,
     togglePinMyJob,
     importSourceJobs,

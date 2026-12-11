@@ -364,19 +364,19 @@ export async function applyAppUpdate(): Promise<ApplyAppUpdateResult> {
         if (reloadingForUpdate) {
           return { updated: true };
         }
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          userInitiatedUpdate = false;
-          emitUpdateState({ isUpdating: false });
-          return { updated: false, reason: 'offline' };
-        }
-        // If an outdated SW still controls the page despite a newer build on the server,
-        // unregister it and clear HTTP caches (IndexedDB/localStorage stay untouched) before reloading.
-        await reg.unregister().catch(() => {});
       }
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+
+      // Never unregister the Service Worker or clear offline caches unless we can actually
+      // reach the server right now (protects against dead cellular / captive WiFi where navigator.onLine is true).
+      const liveRemoteInfo = await fetchRemoteVersionInfo();
+      if (!liveRemoteInfo || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         userInitiatedUpdate = false;
         emitUpdateState({ isUpdating: false });
         return { updated: false, reason: 'offline' };
+      }
+
+      if (reg) {
+        await reg.unregister().catch(() => {});
       }
       await clearServiceWorkerCachesOnly();
     }

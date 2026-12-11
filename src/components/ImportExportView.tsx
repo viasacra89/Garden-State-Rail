@@ -72,7 +72,7 @@ import { ThemeColorPrefs } from '../utils/themeColors';
 import { ThemeColorButton } from './ThemeColorButton';
 
 const ACCEPTED_FILE_TYPES =
-  '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  '.pdf,.doc,.docx,.rtf,application/pdf,application/x-pdf,application/msword,application/vnd.ms-word,application/x-msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/rtf,text/rtf';
 
 const MAX_SOURCE_FILE_SIZE_MB = 20;
 const MAX_SOURCE_FILE_SIZE_BYTES = MAX_SOURCE_FILE_SIZE_MB * 1024 * 1024;
@@ -1243,7 +1243,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
-              disabled={parsingSource !== null}
+              disabled={parsingSource !== null || isReloading}
               onClick={() => {
                 setConfirmDeleteKey(null);
                 inputRef.current?.click();
@@ -1291,7 +1291,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingSource !== null}
+                        disabled={parsingSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1360,7 +1360,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingSource !== null}
+                        disabled={parsingSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1431,7 +1431,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingSource !== null}
+                        disabled={parsingSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1531,7 +1531,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
-              disabled={parsingTimetableSource !== null}
+              disabled={parsingTimetableSource !== null || isReloading}
               onClick={() => {
                 setConfirmDeleteKey(null);
                 inputRef.current?.click();
@@ -1579,7 +1579,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingTimetableSource !== null}
+                        disabled={parsingTimetableSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1648,7 +1648,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingTimetableSource !== null}
+                        disabled={parsingTimetableSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1719,7 +1719,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingTimetableSource !== null}
+                        disabled={parsingTimetableSource !== null || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -1821,7 +1821,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
-            disabled={parsingBulletin}
+            disabled={parsingBulletin || isReloading}
             onClick={() => {
               setConfirmDeleteKey(null);
               bulletinInputRef.current?.click();
@@ -2076,7 +2076,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                       {!isConfirming ? (
                         <button
                           type="button"
-                          disabled={parsingBulletin}
+                          disabled={parsingBulletin || isReloading}
                           onClick={() => setConfirmDeleteKey(deleteKey)}
                           className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                         >
@@ -2171,7 +2171,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                     {!isConfirming ? (
                       <button
                         type="button"
-                        disabled={parsingBulletin}
+                        disabled={parsingBulletin || isReloading}
                         onClick={() => setConfirmDeleteKey(deleteKey)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                       >
@@ -2254,7 +2254,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
             <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                disabled={parsingRoster}
+                disabled={parsingRoster || isReloading}
                 onClick={() => {
                   setConfirmDeleteKey(null);
                   rosterInputRef.current?.click();
@@ -2296,7 +2296,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                 {confirmDeleteKey !== 'roster-item' ? (
                   <button
                     type="button"
-                    disabled={parsingRoster}
+                    disabled={parsingRoster || isReloading}
                     onClick={() => setConfirmDeleteKey('roster-item')}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
                   >

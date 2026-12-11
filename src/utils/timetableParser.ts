@@ -687,7 +687,10 @@ function parseTimetablePage(page: PdfPageItems): TrainSchedule[] {
         (r) =>
           r.y > block.bottomAmPmRow!.y + 1 &&
           r.y <= Math.min(block.bottomAmPmRow!.y + 18, nextBlockTopY) &&
-          r.items.every((i) => i.x >= 145)
+          r.items.some((i) => i.x >= 145) &&
+          r.items.every(
+            (i) => i.x >= 145 || /^(?:NOTES?|REF(?:ERENCE)?|FOOTNOTES?):?$/i.test(i.str.trim())
+          )
       );
       for (const r of refRows) {
         for (const item of r.items) {

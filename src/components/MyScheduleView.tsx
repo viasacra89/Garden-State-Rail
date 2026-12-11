@@ -77,6 +77,7 @@ interface MyScheduleViewProps {
   onSelectJobDetail: (job: CrewJob) => void;
   onOpenImport: () => void;
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob;
+  externalDateTarget?: { date: string; seq: number } | null;
   isLoading?: boolean;
 }
 
@@ -91,6 +92,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   onSelectJobDetail,
   onOpenImport,
   getJobForDate,
+  externalDateTarget,
   isLoading,
 }) => {
   const { formatTime } = useTimeFormat();
@@ -148,6 +150,14 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     setJobPickerOpen(false);
     setJobQuery('');
   }, [myJob?.id]);
+
+  React.useEffect(() => {
+    if (!externalDateTarget?.date) return;
+    setSelectedDate(externalDateTarget.date);
+    const dt = parseISODate(externalDateTarget.date);
+    setCalendarMonth({ year: dt.getFullYear(), month: dt.getMonth() });
+    setDateCalendarOpen(false);
+  }, [externalDateTarget]);
 
   const filteredPickerJobs = useMemo(() => {
     const q = jobQuery.trim().toLowerCase();
@@ -775,8 +785,23 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     });
   };
 
+  const selectedHolidayName = useMemo(
+    () => getHolidayNameForDate(selectedDate),
+    [selectedDate]
+  );
+
   const dateControlBar = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 shrink-0">
+      {selectedHolidayName && (
+        <span
+          className="inline-flex h-11 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-sm font-semibold text-amber-800 whitespace-nowrap shrink-0 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300 sm:h-10 sm:text-xs"
+          title={`Holiday: ${selectedHolidayName}`}
+        >
+          <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+          <span>Holiday · {selectedHolidayName}</span>
+        </span>
+      )}
+
       <button
         type="button"
         aria-pressed={selectedDate === todayStr}
@@ -784,7 +809,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           setSelectedDate(todayStr);
           setDateCalendarOpen(false);
         }}
-        className={`h-10 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 ${
+        className={`h-11 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:text-xs ${
           selectedDate === todayStr
             ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
             : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -793,7 +818,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         Today
       </button>
 
-      <div className="relative flex items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950">
+      <div className="relative flex h-11 items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950 sm:h-10">
         <button
           type="button"
           onClick={() => {
@@ -801,7 +826,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             setDateCalendarOpen(false);
           }}
           aria-label="Previous day"
-          className="flex h-11 w-10 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+          className="flex h-full w-10 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -821,7 +846,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           aria-haspopup="dialog"
           aria-expanded={dateCalendarOpen}
           aria-label={`Select schedule date (${formattedSelectedDate})`}
-          className="flex h-11 min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-3 font-mono text-base font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:h-10 sm:text-xs"
+          className="flex h-full min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-3 font-mono text-base font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:text-xs"
         >
           {formattedSelectedDate}
         </button>
@@ -832,7 +857,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             setDateCalendarOpen(false);
           }}
           aria-label="Next day"
-          className="flex h-11 w-10 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:h-10 sm:w-9"
+          className="flex h-full w-10 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
         >
           <ChevronRight className="h-4 w-4" />
         </button>
@@ -945,8 +970,6 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         </div>
       );
     }
-
-    const selectedHolidayName = getHolidayNameForDate(selectedDate);
 
     return (
       <div className="space-y-6">

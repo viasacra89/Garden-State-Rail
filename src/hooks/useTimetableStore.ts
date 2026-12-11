@@ -39,6 +39,7 @@ import {
   makeRawFileKey,
   pruneRawSourceFilesByCategories,
   saveRawSourceFile,
+  storedRecordHasBytes,
   storedRecordToFile,
 } from '../utils/rawFileStorage';
 import {
@@ -1110,6 +1111,27 @@ export function useTimetableStore() {
     [db.files, todayIso]
   );
 
+  const trainsForDateCache = useMemo(
+    () => new Map<string, TrainSchedule[]>(),
+    [db.files]
+  );
+
+  const getTrainsForDate = useCallback(
+    (targetDate?: string): TrainSchedule[] => {
+      const iso = targetDate || todayIso;
+      if (iso === todayIso) return activeToday.trains;
+      const hobFile = pickActiveFileForDate(db.files.hoboken, iso);
+      const nwkFile = pickActiveFileForDate(db.files.newark, iso);
+      const cacheKey = `${hobFile?.id || 'none'}__${nwkFile?.id || 'none'}`;
+      const cached = trainsForDateCache.get(cacheKey);
+      if (cached) return cached;
+      const computed = computeEffectivePooledTimetableForDate(db.files, iso).trains;
+      trainsForDateCache.set(cacheKey, computed);
+      return computed;
+    },
+    [db.files, todayIso, activeToday.trains, trainsForDateCache]
+  );
+
   // Cache lookup indexes by active (hobokenFileId, newarkFileId) pair; recreated synchronously
   // whenever db.files changes so deleted or replaced schedules never return stale trains.
   const indexCache = useMemo(
@@ -2030,12 +2052,17 @@ export function useTimetableStore() {
       for (const scheduled of due) {
         if (promotingScheduledIdsRef.current.has(scheduled.id)) continue;
         promotingScheduledIdsRef.current.add(scheduled.id);
+        const seqAtStart = mutationSeqRef.current;
+        const isStillScheduled = () =>
+          mutationSeqRef.current === seqAtStart &&
+          scheduledTimetablesRef.current[div].some((f) => f.id === scheduled.id);
         void (async () => {
           try {
             const record = await getRawSourceFile(
               makeRawFileKey('scheduled_timetable', scheduled.id, div)
             );
-            if (!record) {
+            if (!isStillScheduled()) return;
+            if (!record || !storedRecordHasBytes(record)) {
               setScheduledTimetables((prev) => ({
                 ...prev,
                 [div]: prev[div].filter((f) => f.id !== scheduled.id),
@@ -2044,6 +2071,7 @@ export function useTimetableStore() {
             }
             const file = storedRecordToFile(record);
             const extracted = await extractUploadedTimetableFile(file);
+            if (!isStillScheduled()) return;
             if (extracted.dataset.trains.length > 0 || extracted.dataset.yardMoves.length > 0) {
               const res = importTimetable(
                 extracted.dataset,
@@ -2084,31 +2112,33 @@ export function useTimetableStore() {
     hasHydratedIdbRef.current = true;
     setIsLoading(false);
     void deleteRawSourceFile(makeRawFileKey('timetable', fileId, division));
-    setDb((prev) => {
-      const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
-        ...prev.files,
-        [division]: prev.files[division].filter((f) => f.id !== fileId),
-      };
-      const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
-      const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      const next: PersistedTimetableDatabase = {
-        schemaVersion: TIMETABLE_SCHEMA_VERSION,
-        meta: latest
-          ? {
-              ...prev.meta,
-              effectiveDate: latest.effectiveDate,
-              sourceFile: latest.sourceFile,
-              totalPages: latest.totalPages,
-            }
-          : EMPTY_TIMETABLE_DB.meta,
-        files: nextFiles,
-      };
-      dbRef.current = next;
-      return next;
-    });
+    const current = dbRef.current;
+    const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
+      ...current.files,
+      [division]: current.files[division].filter((f) => f.id !== fileId),
+    };
+    const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
+    const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
+    const nextDb: PersistedTimetableDatabase = {
+      schemaVersion: TIMETABLE_SCHEMA_VERSION,
+      meta: latest
+        ? {
+            ...current.meta,
+            effectiveDate: latest.effectiveDate,
+            sourceFile: latest.sourceFile,
+            totalPages: latest.totalPages,
+          }
+        : EMPTY_TIMETABLE_DB.meta,
+      files: nextFiles,
+    };
+    dbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistTimetableSnapshot(nextDb);
+    setDb(nextDb);
   }, []);
 
   const removeScheduledTimetableFile = useCallback((division: DivisionId, fileId: string) => {
+    mutationSeqRef.current += 1;
     void deleteRawSourceFile(makeRawFileKey('scheduled_timetable', fileId, division));
     const next = {
       ...scheduledTimetablesRef.current,
@@ -2153,28 +2183,29 @@ export function useTimetableStore() {
     setIsLoading(false);
     void deleteRawSourceFilesByPrefix(`timetable:${division}:`);
     void deleteRawSourceFilesByPrefix(`scheduled_timetable:${division}:`);
-    setDb((prev) => {
-      const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
-        ...prev.files,
-        [division]: [],
-      };
-      const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
-      const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
-      const next: PersistedTimetableDatabase = {
-        schemaVersion: TIMETABLE_SCHEMA_VERSION,
-        meta: latest
-          ? {
-              ...prev.meta,
-              effectiveDate: latest.effectiveDate,
-              sourceFile: latest.sourceFile,
-              totalPages: latest.totalPages,
-            }
-          : EMPTY_TIMETABLE_DB.meta,
-        files: nextFiles,
-      };
-      dbRef.current = next;
-      return next;
-    });
+    const current = dbRef.current;
+    const nextFiles: Record<DivisionId, TimetableFileEntry[]> = {
+      ...current.files,
+      [division]: [],
+    };
+    const remainingAll = [...nextFiles.hoboken, ...nextFiles.newark];
+    const latest = remainingAll.sort(compareDatedFilesDescending)[0] || null;
+    const nextDb: PersistedTimetableDatabase = {
+      schemaVersion: TIMETABLE_SCHEMA_VERSION,
+      meta: latest
+        ? {
+            ...current.meta,
+            effectiveDate: latest.effectiveDate,
+            sourceFile: latest.sourceFile,
+            totalPages: latest.totalPages,
+          }
+        : EMPTY_TIMETABLE_DB.meta,
+      files: nextFiles,
+    };
+    dbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistTimetableSnapshot(nextDb);
+    setDb(nextDb);
     const nextSched = {
       ...scheduledTimetablesRef.current,
       [division]: [],
@@ -2232,6 +2263,7 @@ export function useTimetableStore() {
     modifiedTrainCount,
     isLoading,
     todayIso,
+    getTrainsForDate,
     resolveAssignmentCode,
     getOffDutyTime,
     upsertTrain,

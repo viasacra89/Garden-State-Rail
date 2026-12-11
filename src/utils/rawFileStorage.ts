@@ -119,9 +119,31 @@ function openRawDb(): Promise<IDBDatabase | null> {
   return withTimeout(openPromise, null);
 }
 
+let persistentStorageRequested = false;
+
+function requestPersistentStorageOnce(): void {
+  if (persistentStorageRequested) return;
+  persistentStorageRequested = true;
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.persist === 'function'
+    ) {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // ignore storage API errors
+  }
+}
+
 async function readFileBytes(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
+    try {
+      return await file.arrayBuffer();
+    } catch {
+      // Fall through to FileReader for older mobile WebViews / content URIs
+    }
   }
   return new Promise<ArrayBuffer>((resolve, reject) => {
     const reader = new FileReader();
@@ -158,12 +180,16 @@ function createInMemoryFile(
 ): File {
   const type = mimeType || 'application/octet-stream';
   if (typeof File === 'function') {
-    return new File([bytes], fileName, {
-      type,
-      lastModified: lastModified || Date.now(),
-    });
+    try {
+      return new File([bytes], fileName, {
+        type,
+        lastModified: lastModified || Date.now(),
+      });
+    } catch {
+      // Fall through to Blob-backed File shim if File constructor throws (older Edge/WebKit)
+    }
   }
-  // Minimal fallback for non-DOM test runtimes
+  // Minimal fallback for non-DOM test runtimes and older WebViews
   const fallbackBlob = new Blob([bytes], { type }) as Blob & {
     name: string;
     lastModified: number;
@@ -191,7 +217,7 @@ export async function snapshotUploadFile(
   const copy = normalizeToArrayBuffer(bytes);
   return {
     file: createInMemoryFile(
-      copy,
+      copy.slice(0),
       file.name,
       file.type || '',
       file.lastModified || Date.now()
@@ -200,7 +226,38 @@ export async function snapshotUploadFile(
   };
 }
 
+export function storedRecordHasBytes(record: StoredRawFileRecord | null | undefined): boolean {
+  if (!record || !record.data) return false;
+  if (typeof Blob !== 'undefined' && (record.data as unknown) instanceof Blob) {
+    return (record.data as unknown as Blob).size > 0;
+  }
+  return normalizeToArrayBuffer(record.data).byteLength > 0;
+}
+
 export function storedRecordToFile(record: StoredRawFileRecord): File {
+  if (typeof Blob !== 'undefined' && (record.data as unknown) instanceof Blob) {
+    const blob = record.data as unknown as Blob;
+    const type = record.mimeType || blob.type || 'application/octet-stream';
+    if (typeof File === 'function') {
+      try {
+        return new File([blob], record.fileName, {
+          type,
+          lastModified: record.lastModified || Date.now(),
+        });
+      } catch {
+        // fall through to Blob shim
+      }
+    }
+    const shim = blob.slice(0, blob.size, type) as Blob & {
+      name: string;
+      lastModified: number;
+    };
+    Object.defineProperty(shim, 'name', { value: record.fileName });
+    Object.defineProperty(shim, 'lastModified', {
+      value: record.lastModified || Date.now(),
+    });
+    return shim as unknown as File;
+  }
   const bytes = normalizeToArrayBuffer(record.data);
   return createInMemoryFile(
     bytes,
@@ -243,7 +300,7 @@ export async function saveRawSourceFile(params: {
     const db = await openRawDb();
     if (!db) return false;
     try {
-      return await withTimeout(
+      const saved = await withTimeout(
         new Promise<boolean>((resolve) => {
           try {
             if (!db.objectStoreNames.contains(RAW_STORE_NAME)) {
@@ -262,6 +319,10 @@ export async function saveRawSourceFile(params: {
         }),
         false
       );
+      if (saved) {
+        requestPersistentStorageOnce();
+      }
+      return saved;
     } finally {
       closeDbSafely(db);
     }
@@ -298,6 +359,34 @@ export async function deleteRawSourceFile(key: string): Promise<boolean> {
   });
 }
 
+function deleteMatchingStoreKeys(
+  store: IDBObjectStore,
+  shouldDelete: (key: string) => boolean
+): void {
+  if (typeof store.getAllKeys === 'function') {
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      const keys = Array.isArray(req.result) ? req.result : [];
+      for (const rawKey of keys) {
+        if (typeof rawKey === 'string' && shouldDelete(rawKey)) {
+          store.delete(rawKey);
+        }
+      }
+    };
+    return;
+  }
+  const req =
+    typeof store.openKeyCursor === 'function' ? store.openKeyCursor() : store.openCursor();
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    if (typeof cursor.key === 'string' && shouldDelete(cursor.key)) {
+      store.delete(cursor.key);
+    }
+    cursor.continue();
+  };
+}
+
 export async function deleteRawSourceFilesByPrefix(prefix: string): Promise<boolean> {
   return enqueueOp(async () => {
     const db = await openRawDb();
@@ -312,15 +401,7 @@ export async function deleteRawSourceFilesByPrefix(prefix: string): Promise<bool
             }
             const tx = db.transaction(RAW_STORE_NAME, 'readwrite');
             const store = tx.objectStore(RAW_STORE_NAME);
-            const req = store.openKeyCursor();
-            req.onsuccess = () => {
-              const cursor = req.result;
-              if (!cursor) return;
-              if (typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) {
-                store.delete(cursor.key);
-              }
-              cursor.continue();
-            };
+            deleteMatchingStoreKeys(store, (key) => key.startsWith(prefix));
             tx.oncomplete = () => resolve(true);
             tx.onerror = () => resolve(false);
             tx.onabort = () => resolve(false);
@@ -356,16 +437,10 @@ export async function pruneRawSourceFilesByCategories(
             }
             const tx = db.transaction(RAW_STORE_NAME, 'readwrite');
             const store = tx.objectStore(RAW_STORE_NAME);
-            const req = store.openKeyCursor();
-            req.onsuccess = () => {
-              const cursor = req.result;
-              if (!cursor) return;
-              const key = typeof cursor.key === 'string' ? cursor.key : '';
-              if (prefixes.some((p) => key.startsWith(p)) && !activeKeys.has(key)) {
-                store.delete(key);
-              }
-              cursor.continue();
-            };
+            deleteMatchingStoreKeys(
+              store,
+              (key) => prefixes.some((p) => key.startsWith(p)) && !activeKeys.has(key)
+            );
             tx.oncomplete = () => resolve(true);
             tx.onerror = () => resolve(false);
             tx.onabort = () => resolve(false);

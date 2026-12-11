@@ -4,7 +4,7 @@ import {
   DayCode,
   DivisionId,
 } from '../types/schedule';
-import { LongestBreakLookupFn, OffDutyLookupFn } from '../hooks/useTimetableStore';
+import { OffDutyLookupFn } from '../hooks/useTimetableStore';
 import { formatDaysLabel, isCrewJobFlagman } from './crewboardParser';
 import {
   addDays,
@@ -20,7 +20,6 @@ import {
   getWeekDates,
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
-  LongestTrainBreakResult,
   parseISODate,
   resolveJobForDate,
   toISODate,
@@ -42,9 +41,6 @@ export interface JobWeeklyOvertimeRow {
   paidMinutes: number | null;
   paidFormatted: string;
   paidDecimalFormatted: string | null;
-  longestBreakMinutes: number | null;
-  longestBreakFormatted: string;
-  longestBreakPair: string | null;
   overtimeDaysCount: number;
   workingHolidayDaysCount: number;
   totalWorkedMinutes: number | null;
@@ -52,7 +48,6 @@ export interface JobWeeklyOvertimeRow {
 }
 
 export type OvertimeScheduleMode = 'normal' | 'holiday';
-export type OvertimeSortBy = 'overtime' | 'break';
 
 export interface OvertimeHolidayWeekOption {
   weekStartIso: string;
@@ -65,7 +60,6 @@ export interface OvertimeViewState {
   terminalFilter: string;
   scheduleMode: OvertimeScheduleMode;
   weekStartIso: string | null;
-  sortBy: OvertimeSortBy;
   sortDirection: 'desc' | 'asc';
   page: number;
   lastSelectedJobId: string | null;
@@ -76,7 +70,6 @@ export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   terminalFilter: '',
   scheduleMode: 'normal',
   weekStartIso: null,
-  sortBy: 'overtime',
   sortDirection: 'desc',
   page: 1,
   lastSelectedJobId: null,
@@ -166,10 +159,7 @@ export function computeJobWeeklyOvertimeRows(
   todayIso: string,
   getOffDutyTime: OffDutyLookupFn,
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob,
-  options?: {
-    ignoreHolidays?: boolean;
-    getLongestBreak?: LongestBreakLookupFn;
-  }
+  options?: { ignoreHolidays?: boolean }
 ): JobWeeklyOvertimeRow[] {
   const weekDates = getWeekDates(todayIso);
 
@@ -184,7 +174,6 @@ export function computeJobWeeklyOvertimeRows(
     let hasAnyWorkingDay = false;
     let hasHolidayOff = false;
     let hasMissingWeekDutyTime = false;
-    let bestLongestBreak: LongestTrainBreakResult | null = null;
 
     let isFlagmanJob = isCrewJobFlagman(job);
     let hasWeekResolvedWorkingTime = false;
@@ -268,19 +257,6 @@ export function computeJobWeeklyOvertimeRows(
           }
         }
       }
-
-      if (options?.getLongestBreak) {
-        const dayBreak = options.getLongestBreak(row.assignment, {
-          dayCode: row.dayCode,
-          isHoliday: Boolean(row.usesHolidayTimetable),
-          role: dateJob.role,
-          terminal: dateJob.terminal,
-          targetDate: row.date,
-        });
-        if (dayBreak && (!bestLongestBreak || dayBreak.minutes > bestLongestBreak.minutes)) {
-          bestLongestBreak = dayBreak;
-        }
-      }
     }
 
     const usesFlagFallback =
@@ -331,14 +307,6 @@ export function computeJobWeeklyOvertimeRows(
         hasMissingWeekDutyTime);
 
     const noNumericTotals = usesFlagFallback || usesDrillFallback;
-    const longestBreakMinutes =
-      !noNumericTotals && bestLongestBreak ? bestLongestBreak.minutes : null;
-    const longestBreakFormatted =
-      longestBreakMinutes !== null ? formatDurationMinutes(longestBreakMinutes) : '—';
-    const longestBreakPair =
-      !noNumericTotals && bestLongestBreak
-        ? `${bestLongestBreak.fromCode} → ${bestLongestBreak.toCode}`
-        : null;
 
     return {
       job,
@@ -362,9 +330,6 @@ export function computeJobWeeklyOvertimeRows(
           ? 'Drill'
           : formatDurationMinutes(paidMinutes),
       paidDecimalFormatted: noNumericTotals ? null : formatDecimalHours(paidMinutes),
-      longestBreakMinutes,
-      longestBreakFormatted,
-      longestBreakPair,
       overtimeDaysCount: noNumericTotals ? 0 : overtimeDaysCount,
       workingHolidayDaysCount: noNumericTotals ? 0 : workingHolidayDaysCount,
       totalWorkedMinutes: !noNumericTotals && countedDays > 0 ? totalWorked : null,
@@ -380,34 +345,9 @@ const JOB_COLLATOR = new Intl.Collator(undefined, {
 
 export function sortJobWeeklyOvertimeRows(
   rows: JobWeeklyOvertimeRow[],
-  direction: 'desc' | 'asc' = 'desc',
-  sortBy: OvertimeSortBy = 'overtime'
+  direction: 'desc' | 'asc' = 'desc'
 ): JobWeeklyOvertimeRow[] {
   return [...rows].sort((a, b) => {
-    if (sortBy === 'break') {
-      const aKnown = a.longestBreakMinutes !== null;
-      const bKnown = b.longestBreakMinutes !== null;
-      if (aKnown !== bKnown) return aKnown ? -1 : 1;
-
-      if (aKnown && bKnown && a.longestBreakMinutes !== b.longestBreakMinutes) {
-        return direction === 'desc'
-          ? (b.longestBreakMinutes as number) - (a.longestBreakMinutes as number)
-          : (a.longestBreakMinutes as number) - (b.longestBreakMinutes as number);
-      }
-
-      const aOt = a.overtimeMinutes ?? -1;
-      const bOt = b.overtimeMinutes ?? -1;
-      if (aOt !== bOt) return bOt - aOt;
-
-      const aTotal = a.totalWorkedMinutes ?? -1;
-      const bTotal = b.totalWorkedMinutes ?? -1;
-      if (aTotal !== bTotal) return bTotal - aTotal;
-
-      const symCmp = JOB_COLLATOR.compare(a.job.symbol, b.job.symbol);
-      if (symCmp !== 0) return symCmp;
-      return JOB_COLLATOR.compare(a.job.role, b.job.role);
-    }
-
     const aKnown = a.overtimeMinutes !== null;
     const bKnown = b.overtimeMinutes !== null;
     if (aKnown !== bKnown) return aKnown ? -1 : 1;

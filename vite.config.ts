@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 function computeAppVersionAndBuildId(): {version: string; buildId: string} {
   const rootDir = import.meta.dirname;
-  let version = '1.1.10';
+  let version = '1.2.0';
   const hash = crypto.createHash('sha256');
 
   try {
@@ -103,6 +103,9 @@ export default defineConfig(({command}) => {
 
   return {
     base,
+    build: {
+      target: ['es2020', 'chrome87', 'edge88', 'firefox78', 'safari14'],
+    },
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
       __APP_BUILD_ID__: JSON.stringify(appBuildId),
@@ -115,7 +118,7 @@ export default defineConfig(({command}) => {
         includeManifestIcons: false,
         manifest: pwaManifest,
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs,wasm,webmanifest}'],
           globIgnores: ['**/404.html', '**/assets/aistudio/**', '**/version.json'],
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,

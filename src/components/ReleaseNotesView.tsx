@@ -9,6 +9,18 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.0',
+    changes: [
+      'Added a Today button and interactive date search calendar picker to the Trains navigation panel, matching the Jobs header bar size and layout.',
+      'Added a Holiday indicator next to the Today button and date search in both Jobs and Trains whenever a holiday date is selected.',
+      'Updated Trains so clicking any Crew Board job working a train opens that job directly in the Jobs navigation panel for the selected date.',
+      'Added a Date column next to Employee Number in Roster displaying each employee’s Seniority date formatted as Month/Day/Year (MM/DD/YYYY), with date sorting and search support.',
+      'Added Longest Break tracking to the Jobs daily schedule summary.',
+      'Updated Ticket Collector (TC) jobs so the first train route starts at the job’s Terminal and the last train route ends at the job’s Terminal.',
+      'Updated DHSS and DHNY deadhead durations to 25 minutes, mapped YN jobs to SUNNYSIDE YARD, and mapped train station code MN to MONTCLAIR STATE UNIV.',
+    ],
+  },
+  {
     version: '1.1.3',
     changes: [
       'Added a 12 hr / 24 hr Time Format toggle in Config applied across Jobs, Trains, Overtime, and Job Detail schedules.',

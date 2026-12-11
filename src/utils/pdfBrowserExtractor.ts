@@ -1,5 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { CrewJob, TimetableDataset } from '../types/schedule';
 import { BulletinParseResult, parseBulletinPages } from './bulletinParser';
 import { parseCrewBoardPages, PdfPageInput } from './crewboardParser';
@@ -20,8 +20,10 @@ function resolvePdfWorkerSrc(): string {
 pdfjsLib.GlobalWorkerOptions.workerSrc = resolvePdfWorkerSrc();
 
 function createOfflinePdfLoadingTask(arrayBuffer: ArrayBuffer) {
+  // Always copy the buffer before passing to pdf.js so worker transfer never detaches caller bytes.
+  const dataCopy = new Uint8Array(arrayBuffer.slice(0));
   return pdfjsLib.getDocument({
-    data: new Uint8Array(arrayBuffer),
+    data: dataCopy,
     disableFontFace: true,
     useSystemFonts: false,
     useWorkerFetch: false,
@@ -31,7 +33,11 @@ function createOfflinePdfLoadingTask(arrayBuffer: ArrayBuffer) {
 
 async function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === 'function') {
-    return file.arrayBuffer();
+    try {
+      return await file.arrayBuffer();
+    } catch {
+      // Fall through to FileReader for older mobile WebViews / content URIs
+    }
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

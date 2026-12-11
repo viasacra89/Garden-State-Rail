@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -25,6 +26,14 @@ import {
 } from '../utils/railLineColors';
 import { TrainStopsPanel } from './TrainStopsPanel';
 import { useTimeFormat } from '../contexts/TimeFormatContext';
+import { isoDateToUs } from '../utils/effectiveDate';
+import {
+  addDays,
+  getDayCodeFromDate,
+  getHolidayNameForDate,
+  parseISODate,
+  toISODate,
+} from '../utils/scheduleResolver';
 
 export interface TrainLookupTarget {
   code: string;
@@ -37,12 +46,19 @@ interface TimetableDirectoryViewProps {
   trains: TrainSchedule[];
   yardMoves?: YardFuelMove[];
   jobs: CrewJob[];
+  getTrainsForDate?: (isoDate: string) => TrainSchedule[];
+  getJobsForDate?: (isoDate: string) => CrewJob[];
   lookupTarget?: TrainLookupTarget | null;
   resolveAssignmentCode: (
     rawCode: string,
-    options?: { service?: TrainServiceType; dayCode?: DayCode; isHoliday?: boolean }
+    options?: {
+      service?: TrainServiceType;
+      dayCode?: DayCode;
+      isHoliday?: boolean;
+      targetDate?: string;
+    }
   ) => ResolvedTrainLookup;
-  onSelectJobDetail: (job: CrewJob) => void;
+  onSelectJobInSchedule: (job: CrewJob, targetDate?: string) => void;
   onOpenImport?: () => void;
   isLoading?: boolean;
 }
@@ -57,13 +73,22 @@ function findDefaultTrain(trains: TrainSchedule[]): TrainSchedule | undefined {
 export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = React.memo(({
   trains,
   jobs,
+  getTrainsForDate,
+  getJobsForDate,
   lookupTarget,
   resolveAssignmentCode,
-  onSelectJobDetail,
+  onSelectJobInSchedule,
   onOpenImport,
   isLoading,
 }) => {
   const { formatTime } = useTimeFormat();
+  const todayStr = useMemo(() => toISODate(new Date()), []);
+  const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  const [dateCalendarOpen, setDateCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const dt = parseISODate(todayStr);
+    return { year: dt.getFullYear(), month: dt.getMonth() };
+  });
   const [search, setSearch] = useState('');
   const [lineFilter, setLineFilter] = useState<RailLineId | 'ALL'>('ALL');
   const [page, setPage] = useState(1);
@@ -75,6 +100,90 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
     days?: DayCode[];
     holidayName?: string | null;
   } | null>(null);
+
+  useEffect(() => {
+    if (!dateCalendarOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDateCalendarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [dateCalendarOpen]);
+
+  const selectedDayCode = useMemo(() => getDayCodeFromDate(selectedDate), [selectedDate]);
+  const selectedHolidayName = useMemo(() => getHolidayNameForDate(selectedDate), [selectedDate]);
+  const selectedServiceType: TrainServiceType = useMemo(() => {
+    if (selectedHolidayName || selectedDayCode === 'SAT' || selectedDayCode === 'SUN') {
+      return 'WEEKEND_HOLIDAY';
+    }
+    return 'WEEKDAY';
+  }, [selectedDayCode, selectedHolidayName]);
+
+  const dateAllTrains = useMemo(
+    () => (getTrainsForDate ? getTrainsForDate(selectedDate) : trains),
+    [getTrainsForDate, selectedDate, trains]
+  );
+
+  const dateJobs = useMemo(
+    () => (getJobsForDate ? getJobsForDate(selectedDate) : jobs),
+    [getJobsForDate, selectedDate, jobs]
+  );
+
+  const activeTrains = useMemo(() => {
+    if (dateAllTrains.length === 0) return [];
+    const byService = dateAllTrains.filter((t) => t.service === selectedServiceType);
+    return byService.length > 0 ? byService : dateAllTrains;
+  }, [dateAllTrains, selectedServiceType]);
+
+  const formattedSelectedDate = useMemo(
+    () => isoDateToUs(selectedDate) || selectedDate,
+    [selectedDate]
+  );
+
+  const calendarMonthLabel = useMemo(
+    () =>
+      new Date(calendarMonth.year, calendarMonth.month, 1).toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+      }),
+    [calendarMonth]
+  );
+
+  const calendarGridDays = useMemo(() => {
+    const firstOfMonth = new Date(calendarMonth.year, calendarMonth.month, 1);
+    const startOffset = firstOfMonth.getDay();
+    const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+    const cellCount = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+    const cells: Array<{ iso: string; dayNum: number; inCurrentMonth: boolean }> = [];
+    for (let i = 0; i < cellCount; i += 1) {
+      const cellDate = new Date(calendarMonth.year, calendarMonth.month, 1 - startOffset + i);
+      cells.push({
+        iso: toISODate(cellDate),
+        dayNum: cellDate.getDate(),
+        inCurrentMonth:
+          cellDate.getMonth() === calendarMonth.month &&
+          cellDate.getFullYear() === calendarMonth.year,
+      });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const shiftCalendarMonth = (delta: number) => {
+    setCalendarMonth((prev) => {
+      const next = new Date(prev.year, prev.month + delta, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
+  };
+
+  const applySelectedDate = (nextIso: string) => {
+    setSelectedDate(nextIso);
+    setDateCalendarOpen(false);
+    setLookupContext(null);
+    setUnmatchedLookupCode(null);
+    setPage(1);
+  };
 
   useEffect(() => {
     if (!lookupTarget?.code) return;
@@ -89,6 +198,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
       service: isHolidayOrWeekend ? 'WEEKEND_HOLIDAY' : 'WEEKDAY',
       dayCode: lookupTarget.days?.[0],
       isHoliday: Boolean(lookupTarget.holidayName),
+      targetDate: selectedDate,
     });
     setLookupContext({
       days: lookupTarget.days,
@@ -105,42 +215,42 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
       setSelectedTrainId(null);
       setUnmatchedLookupCode(lookupTarget.code);
     }
-  }, [lookupTarget, resolveAssignmentCode]);
+  }, [lookupTarget, resolveAssignmentCode, selectedDate]);
 
   const trainLineMap = useMemo(() => {
     const map = new Map<string, RailLineInfo>();
-    for (const t of trains) {
+    for (const t of activeTrains) {
       map.set(t.id, resolveTrainRailLine(t));
     }
     return map;
-  }, [trains]);
+  }, [activeTrains]);
 
   const availableRailLines = useMemo(() => {
-    if (trains.length === 0) return RAIL_LINE_LIST;
+    if (activeTrains.length === 0) return RAIL_LINE_LIST;
     const presentIds = new Set<RailLineId>();
     for (const line of trainLineMap.values()) {
       presentIds.add(line.id);
     }
     return RAIL_LINE_LIST.filter((l) => presentIds.has(l.id));
-  }, [trains.length, trainLineMap]);
+  }, [activeTrains.length, trainLineMap]);
 
   useEffect(() => {
     if (
-      trains.length > 0 &&
+      activeTrains.length > 0 &&
       lineFilter !== 'ALL' &&
       !availableRailLines.some((l) => l.id === lineFilter)
     ) {
       setLineFilter('ALL');
       setPage(1);
     }
-  }, [trains.length, lineFilter, availableRailLines]);
+  }, [activeTrains.length, lineFilter, availableRailLines]);
 
   const filteredTrains = useMemo(() => {
     const rawQ = search.trim().toLowerCase();
     // Allow searching "0408" to find "408"
     const normalizedNumQ = /^0+\d+$/.test(rawQ) ? rawQ.replace(/^0+/, '') : rawQ;
 
-    return trains.filter((t) => {
+    return activeTrains.filter((t) => {
       if (lineFilter !== 'ALL') {
         const line = trainLineMap.get(t.id);
         if (!line || line.id !== lineFilter) return false;
@@ -153,7 +263,28 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
       }
       return true;
     });
-  }, [trains, trainLineMap, search, lineFilter]);
+  }, [activeTrains, trainLineMap, search, lineFilter]);
+
+  const otherServiceMatchHint = useMemo(() => {
+    const rawQ = search.trim().toLowerCase();
+    if (!rawQ || filteredTrains.length > 0 || dateAllTrains.length === 0) return null;
+    const normalizedNumQ = /^0+\d+$/.test(rawQ) ? rawQ.replace(/^0+/, '') : rawQ;
+    const otherService: TrainServiceType =
+      selectedServiceType === 'WEEKDAY' ? 'WEEKEND_HOLIDAY' : 'WEEKDAY';
+    const hasOther = dateAllTrains.some((t) => {
+      if (t.service !== otherService) return false;
+      const tn = t.trainNumber.toLowerCase();
+      return (
+        tn.includes(rawQ) ||
+        tn.includes(normalizedNumQ) ||
+        t.origin.toLowerCase().includes(rawQ)
+      );
+    });
+    if (!hasOther) return null;
+    return otherService === 'WEEKEND_HOLIDAY'
+      ? 'Matching trains operate on Sat / Sun / Holidays — select a weekend or holiday date to view them.'
+      : 'Matching trains operate on Mon–Fri weekdays — select a weekday date to view them.';
+  }, [search, filteredTrains.length, dateAllTrains, selectedServiceType]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTrains.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -163,24 +294,28 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
   );
 
   const selectedTrain = useMemo(() => {
-    if (trains.length === 0) return null;
+    if (activeTrains.length === 0) return null;
     if (unmatchedLookupCode && filteredTrains.length === 0) return null;
     if (!selectedTrainId) return findDefaultTrain(filteredTrains) || filteredTrains[0] || null;
     return (
-      trains.find((t) => t.id === selectedTrainId) ||
+      activeTrains.find((t) => t.id === selectedTrainId) ||
       findDefaultTrain(filteredTrains) ||
       filteredTrains[0] ||
       null
     );
-  }, [selectedTrainId, trains, filteredTrains, unmatchedLookupCode]);
+  }, [selectedTrainId, activeTrains, filteredTrains, unmatchedLookupCode]);
 
-  const prevTrainCountRef = useRef(trains.length);
+  const prevTrainCountRef = useRef(activeTrains.length);
+  const lastSelectedTrainNumberRef = useRef<string | null>(null);
+  if (selectedTrain) {
+    lastSelectedTrainNumberRef.current = selectedTrain.trainNumber;
+  }
 
   useEffect(() => {
     const hadTrains = prevTrainCountRef.current > 0;
-    prevTrainCountRef.current = trains.length;
+    prevTrainCountRef.current = activeTrains.length;
 
-    if (trains.length === 0) {
+    if (activeTrains.length === 0) {
       if (selectedTrainId !== null) setSelectedTrainId(null);
       if (unmatchedLookupCode !== null) setUnmatchedLookupCode(null);
       if (lookupContext !== null) setLookupContext(null);
@@ -196,17 +331,28 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
     }
     if (!selectedTrainId && !unmatchedLookupCode) {
       setSelectedTrainId(
-        findDefaultTrain(trains)?.id || filteredTrains[0]?.id || trains[0]?.id || null
+        findDefaultTrain(activeTrains)?.id || filteredTrains[0]?.id || activeTrains[0]?.id || null
       );
       return;
     }
-    if (selectedTrainId && !trains.some((t) => t.id === selectedTrainId)) {
+    if (selectedTrainId && !activeTrains.some((t) => t.id === selectedTrainId)) {
+      const sameNumberMatch = lastSelectedTrainNumberRef.current
+        ? activeTrains.find(
+            (t) =>
+              t.trainNumber.trim().toUpperCase() ===
+              lastSelectedTrainNumberRef.current?.trim().toUpperCase()
+          )
+        : undefined;
       setSelectedTrainId(
-        findDefaultTrain(trains)?.id || filteredTrains[0]?.id || trains[0]?.id || null
+        sameNumberMatch?.id ||
+          findDefaultTrain(activeTrains)?.id ||
+          filteredTrains[0]?.id ||
+          activeTrains[0]?.id ||
+          null
       );
     }
   }, [
-    trains,
+    activeTrains,
     filteredTrains,
     selectedTrainId,
     unmatchedLookupCode,
@@ -227,76 +373,222 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
   return (
     <div className="space-y-4">
       {/* Search & Filter Controls */}
-      <div className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-1 flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-slate-400 sm:top-2.5" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
+      <div className="flex flex-col gap-4 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[180px] max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setUnmatchedLookupCode(null);
+                setPage(1);
+              }}
+              placeholder="Lookup train number (6612, 3800, 3202, 5404) or origin station..."
+              className="h-11 w-full rounded-md border border-slate-300 bg-white pl-9 pr-9 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:h-10 sm:pr-8 sm:text-sm"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
                   setUnmatchedLookupCode(null);
                   setPage(1);
                 }}
-                placeholder="Lookup train number (6612, 3800, 3202, 5404) or origin station..."
-                className="h-11 w-full rounded-md border border-slate-300 bg-white pl-9 pr-9 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:h-9 sm:pr-8 sm:text-sm"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch('');
-                    setUnmatchedLookupCode(null);
-                    setPage(1);
-                  }}
-                  aria-label="Clear search"
-                  className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center text-slate-400 hover:text-slate-600 sm:right-2.5 sm:top-2.5 sm:h-auto sm:w-auto"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2">
-              {lineFilter !== 'ALL' && (
-                <span
-                  aria-hidden="true"
-                  className={`h-4 w-4 shrink-0 rounded-sm border border-black/10 dark:border-white/15 ${RAIL_LINES[lineFilter].bgClass}`}
-                />
-              )}
-              <select
-                value={lineFilter}
-                onChange={(e) => {
-                  setLineFilter(e.target.value as RailLineId | 'ALL');
-                  setPage(1);
-                }}
-                aria-label="Filter by rail line"
-                className="h-11 rounded-md border border-slate-300 bg-white px-2.5 text-base font-medium text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:h-9 sm:text-xs"
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center text-slate-400 hover:text-slate-600 sm:right-2.5 sm:h-auto sm:w-auto"
               >
-                <option value="ALL">All Rail Lines</option>
-                {availableRailLines.map((line) => (
-                  <option key={line.id} value={line.id}>
-                    {line.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {lineFilter !== 'ALL' && (
+              <span
+                aria-hidden="true"
+                className={`h-4 w-4 shrink-0 rounded-sm border border-black/10 dark:border-white/15 ${RAIL_LINES[lineFilter].bgClass}`}
+              />
+            )}
+            <select
+              value={lineFilter}
+              onChange={(e) => {
+                setLineFilter(e.target.value as RailLineId | 'ALL');
+                setPage(1);
+              }}
+              aria-label="Filter by rail line"
+              className="h-11 rounded-md border border-slate-300 bg-white px-2.5 text-base font-medium text-slate-700 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:h-10 sm:text-xs"
+            >
+              <option value="ALL">All Rail Lines</option>
+              {availableRailLines.map((line) => (
+                <option key={line.id} value={line.id}>
+                  {line.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           {(search || lineFilter !== 'ALL') && (
-            <div className="flex items-center text-xs">
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="font-medium text-blue-700 hover:underline dark:text-blue-400"
-              >
-                Clear filters
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
+            >
+              Clear filters
+            </button>
           )}
         </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {selectedHolidayName && (
+            <span
+              className="inline-flex h-11 items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-sm font-semibold text-amber-800 whitespace-nowrap shrink-0 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300 sm:h-10 sm:text-xs"
+              title={`Holiday: ${selectedHolidayName}`}
+            >
+              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+              <span>Holiday · {selectedHolidayName}</span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={selectedDate === todayStr}
+            onClick={() => applySelectedDate(todayStr)}
+            className={`h-11 rounded-md border px-3 text-base font-semibold transition-colors whitespace-nowrap shrink-0 sm:h-10 sm:text-xs ${
+              selectedDate === todayStr
+                ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            Today
+          </button>
+
+          <div className="relative flex h-11 items-center rounded-md border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-950 sm:h-10">
+            <button
+              type="button"
+              onClick={() => applySelectedDate(addDays(selectedDate, -1))}
+              aria-label="Previous day"
+              className="flex h-full w-10 items-center justify-center rounded-l-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDateCalendarOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    const dt = parseISODate(selectedDate);
+                    setCalendarMonth({ year: dt.getFullYear(), month: dt.getMonth() });
+                  }
+                  return next;
+                });
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={dateCalendarOpen}
+              aria-label={`Select train schedule date (${formattedSelectedDate})`}
+              className="flex h-full min-w-0 cursor-pointer items-center justify-center border-x border-slate-200 px-3 font-mono text-base font-medium tabular-nums text-slate-900 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-600 dark:border-slate-800 dark:text-slate-100 dark:hover:bg-slate-800 sm:text-xs"
+            >
+              {formattedSelectedDate}
+            </button>
+            <button
+              type="button"
+              onClick={() => applySelectedDate(addDays(selectedDate, 1))}
+              aria-label="Next day"
+              className="flex h-full w-10 items-center justify-center rounded-r-md text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800 sm:w-9"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+
+              {dateCalendarOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setDateCalendarOpen(false)}
+                  />
+                  <div
+                    role="dialog"
+                    aria-label="Choose train schedule date"
+                    className="absolute left-0 top-12 z-30 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white p-3 shadow-lg sm:left-auto sm:right-0 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => shiftCalendarMonth(-1)}
+                        aria-label="Previous month"
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        <ChevronLeft className="h-4 w-4" />
+                      </button>
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                        {calendarMonthLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => shiftCalendarMonth(1)}
+                        aria-label="Next month"
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((wd) => (
+                        <div key={wd} className="py-1">
+                          {wd}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-0.5">
+                      {calendarGridDays.map((cell) => {
+                        const isSelected = cell.iso === selectedDate;
+                        const isToday = cell.iso === todayStr;
+                        return (
+                          <button
+                            key={cell.iso}
+                            type="button"
+                            onClick={() => applySelectedDate(cell.iso)}
+                            aria-pressed={isSelected}
+                            className={`flex h-9 items-center justify-center rounded-md font-mono text-xs tabular-nums transition-colors ${
+                              isSelected
+                                ? 'bg-blue-600 font-semibold text-white hover:bg-blue-700'
+                                : isToday
+                                  ? 'font-semibold text-blue-600 ring-1 ring-inset ring-blue-500 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50'
+                                  : cell.inCurrentMonth
+                                    ? 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                                    : 'text-slate-300 hover:bg-slate-50 dark:text-slate-600 dark:hover:bg-slate-800/60'
+                            }`}
+                          >
+                            {cell.dayNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => applySelectedDate(todayStr)}
+                        className="rounded px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                      >
+                        Today
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDateCalendarOpen(false)}
+                        className="rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
       </div>
 
       {/* PASSENGER & EQUIPMENT TRAINS MASTER-DETAIL */}
@@ -316,7 +608,7 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                     </thead>
                   </table>
                   <div className="px-6 py-12 text-center">
-                    {trains.length === 0 ? (
+                    {activeTrains.length === 0 ? (
                       isLoading ? (
                         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
                           Loading Employee Schedules...
@@ -347,7 +639,8 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
                           No train numbers match your search
                         </p>
                         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                          Try another train number (e.g. 6612, 3800, 3202, 5404) or origin station.
+                          {otherServiceMatchHint ||
+                            'Try another train number (e.g. 6612, 3800, 3202, 5404) or origin station.'}
                         </p>
                         <button
                           type="button"
@@ -479,36 +772,36 @@ export const TimetableDirectoryView: React.FC<TimetableDirectoryViewProps> = Rea
           <div className="space-y-4 xl:col-span-7">
             {selectedTrain ? (
               <TrainStopsPanel
-                key={`${selectedTrain.id}-${lookupContext?.holidayName || lookupContext?.days?.join(',') || 'browse'}`}
+                key={`${selectedTrain.id}-${selectedDate}-${lookupContext?.holidayName || lookupContext?.days?.join(',') || 'date'}`}
                 train={selectedTrain}
-                allJobs={jobs}
+                allJobs={dateJobs}
                 activeDayCode={
                   lookupContext?.days && lookupContext.days.length === 1
                     ? lookupContext.days[0]
-                    : undefined
+                    : selectedDayCode
                 }
                 activeDays={lookupContext?.days}
-                activeHolidayName={lookupContext?.holidayName}
-                onSelectJobDetail={onSelectJobDetail}
+                activeHolidayName={lookupContext ? lookupContext.holidayName : selectedHolidayName}
+                onSelectJobDetail={(job) => onSelectJobInSchedule(job, selectedDate)}
               />
-            ) : unmatchedLookupCode && trains.length > 0 ? (
+            ) : unmatchedLookupCode && activeTrains.length > 0 ? (
               <TrainStopsPanel
-                key={`${unmatchedLookupCode}-${lookupContext?.holidayName || lookupContext?.days?.join(',') || 'browse'}`}
+                key={`${unmatchedLookupCode}-${selectedDate}-${lookupContext?.holidayName || lookupContext?.days?.join(',') || 'date'}`}
                 train={null}
                 rawCode={unmatchedLookupCode}
-                allJobs={jobs}
+                allJobs={dateJobs}
                 activeDayCode={
                   lookupContext?.days && lookupContext.days.length === 1
                     ? lookupContext.days[0]
-                    : undefined
+                    : selectedDayCode
                 }
                 activeDays={lookupContext?.days}
-                activeHolidayName={lookupContext?.holidayName}
-                onSelectJobDetail={onSelectJobDetail}
+                activeHolidayName={lookupContext ? lookupContext.holidayName : selectedHolidayName}
+                onSelectJobDetail={(job) => onSelectJobInSchedule(job, selectedDate)}
               />
             ) : (
               <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-                {trains.length === 0
+                {activeTrains.length === 0
                   ? isLoading
                     ? 'Loading Employee Schedules...'
                     : 'Upload an Employee Schedule in Config to inspect station stops and assigned crew jobs.'
