@@ -39,7 +39,7 @@ const DEADHEAD_MATRIX_ORDER = [
 type DeadheadLocation = (typeof DEADHEAD_MATRIX_ORDER)[number];
 
 /**
- * Directional From (row) -> To (column) deadhead times in minutes from Deadhead_387b8a0c.pdf.
+ * Directional From (row) -> To (column) deadhead times in minutes from Deadhead.pdf.
  * Note: Column 17 is Port Jervis (header mislabeled as Princeton Junction on page 2), and
  * the final two rows (Port Jervis & Suffern) had swapped row labels and an unflipped diagonal
  * in the source sheet; they are aligned here to match the Port Jervis and Suffern columns.
