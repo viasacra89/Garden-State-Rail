@@ -9,6 +9,15 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.1',
+    changes: [
+      'Updated the Overtime panel by replacing the Highest/Lowest OT toggle with a Role filter pulldown (TC, AC, CO), streamlining search to job and terminal, removing the # column, renaming Paid Hours (Normalized) to Paid Hours, and adding a Longest Break column showing the duration and days it occurs.',
+      'Fixed the mobile date header layout in Jobs and Trains so the Today button and date search stay anchored on the right while the Holiday indicator appears on the left.',
+      'Added a utulocal60 quick link next to Update in Config, added Active badges to all active Bulletins, and added a reminder next to the Bulletin header to upload all relevant Bulletins.',
+      'Streamlined Config section headings and upload summaries across Crew Board, Employee Schedule, Bulletin, and Roster.',
+    ],
+  },
+  {
     version: '1.2.0',
     changes: [
       'Added a Today button and interactive date search calendar picker to the Trains navigation panel, matching the Jobs header bar size and layout.',

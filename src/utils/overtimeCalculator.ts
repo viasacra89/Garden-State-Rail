@@ -3,13 +3,19 @@ import {
   CrewJob,
   DayCode,
   DivisionId,
+  TrainServiceType,
 } from '../types/schedule';
-import { OffDutyLookupFn } from '../hooks/useTimetableStore';
+import {
+  AssignmentCodeLookupFn,
+  OffDutyLookupFn,
+} from '../hooks/useTimetableStore';
 import { formatDaysLabel, isCrewJobFlagman } from './crewboardParser';
 import {
   addDays,
+  AssignmentTask,
   calculateDailyOvertimeMinutes,
   calculateDurationMinutes,
+  calculateLongestTrainBreak,
   calculatePaidHoursMinutes,
   calculateWeeklyOvertimeMinutes,
   DailyOvertimeInput,
@@ -20,6 +26,7 @@ import {
   getWeekDates,
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
+  parseAssignmentLegs,
   parseISODate,
   resolveJobForDate,
   toISODate,
@@ -41,6 +48,9 @@ export interface JobWeeklyOvertimeRow {
   paidMinutes: number | null;
   paidFormatted: string;
   paidDecimalFormatted: string | null;
+  longestBreakMinutes: number | null;
+  longestBreakFormatted: string;
+  longestBreakDaysLabel: string | null;
   overtimeDaysCount: number;
   workingHolidayDaysCount: number;
   totalWorkedMinutes: number | null;
@@ -48,6 +58,7 @@ export interface JobWeeklyOvertimeRow {
 }
 
 export type OvertimeScheduleMode = 'normal' | 'holiday';
+export type OvertimeRoleFilter = '' | 'TC' | 'AC' | 'CO';
 
 export interface OvertimeHolidayWeekOption {
   weekStartIso: string;
@@ -58,9 +69,9 @@ export interface OvertimeHolidayWeekOption {
 export interface OvertimeViewState {
   search: string;
   terminalFilter: string;
+  roleFilter: OvertimeRoleFilter;
   scheduleMode: OvertimeScheduleMode;
   weekStartIso: string | null;
-  sortDirection: 'desc' | 'asc';
   page: number;
   lastSelectedJobId: string | null;
 }
@@ -68,9 +79,9 @@ export interface OvertimeViewState {
 export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   search: '',
   terminalFilter: '',
+  roleFilter: '',
   scheduleMode: 'normal',
   weekStartIso: null,
-  sortDirection: 'desc',
   page: 1,
   lastSelectedJobId: null,
 };
@@ -159,9 +170,80 @@ export function computeJobWeeklyOvertimeRows(
   todayIso: string,
   getOffDutyTime: OffDutyLookupFn,
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob,
-  options?: { ignoreHolidays?: boolean }
+  options?: {
+    ignoreHolidays?: boolean;
+    resolveAssignmentCode?: AssignmentCodeLookupFn;
+  }
 ): JobWeeklyOvertimeRow[] {
   const weekDates = getWeekDates(todayIso);
+  const resolveAssignmentCode = options?.resolveAssignmentCode;
+  const parsedLegsCache = new Map<string, AssignmentTask[]>();
+  const dayBreakCache = new Map<string, number | null>();
+
+  const getDayLongestBreakMinutes = (
+    assignment: string,
+    params: {
+      dayCode: DayCode;
+      isHoliday: boolean;
+      targetDate: string;
+      role: string;
+      terminal: string;
+    }
+  ): number | null => {
+    if (!resolveAssignmentCode || !assignment.trim()) return null;
+    const service: TrainServiceType =
+      params.dayCode === 'SAT' || params.dayCode === 'SUN' || params.isHoliday
+        ? 'WEEKEND_HOLIDAY'
+        : 'WEEKDAY';
+    const cacheKey = `${assignment}|${service}|${params.dayCode}|${params.isHoliday ? '1' : '0'}|${params.targetDate}|${params.role}|${params.terminal}`;
+    if (dayBreakCache.has(cacheKey)) {
+      return dayBreakCache.get(cacheKey) ?? null;
+    }
+
+    let legs = parsedLegsCache.get(assignment);
+    if (!legs) {
+      legs = parseAssignmentLegs(assignment);
+      parsedLegsCache.set(assignment, legs);
+    }
+    if (legs.length < 2 || legs[0]?.kind === 'INSTRUCTION') {
+      dayBreakCache.set(cacheKey, null);
+      return null;
+    }
+
+    let firstMovementIdx = -1;
+    let lastMovementIdx = -1;
+    for (let i = 0; i < legs.length; i++) {
+      if (legs[i].kind !== 'REPORT' && legs[i].kind !== 'INSTRUCTION') {
+        if (firstMovementIdx === -1) firstMovementIdx = i;
+        lastMovementIdx = i;
+      }
+    }
+
+    const breakLegs = legs.map((leg, idx) => {
+      const lookup = resolveAssignmentCode(leg.code, {
+        service,
+        dayCode: params.dayCode,
+        isHoliday: params.isHoliday,
+        targetDate: params.targetDate,
+        role: params.role,
+        terminal: params.terminal,
+        isFirstTrain: idx === firstMovementIdx,
+        isLastTrain: idx === lastMovementIdx,
+      });
+      return lookup.train
+        ? {
+            code: leg.code,
+            departTime: lookup.train.departTime,
+            arriveTime: lookup.train.arriveTime,
+          }
+        : null;
+    });
+
+    const result = calculateLongestTrainBreak(breakLegs);
+    const minutes = result ? result.minutes : null;
+    dayBreakCache.set(cacheKey, minutes);
+    return minutes;
+  };
 
   return jobs.map((job) => {
     const dailyOvertimeInputs: Array<DailyOvertimeInput | null> = [];
@@ -174,6 +256,8 @@ export function computeJobWeeklyOvertimeRows(
     let hasAnyWorkingDay = false;
     let hasHolidayOff = false;
     let hasMissingWeekDutyTime = false;
+    let longestBreakMinutes: number | null = null;
+    let longestBreakDays: DayCode[] = [];
 
     let isFlagmanJob = isCrewJobFlagman(job);
     let hasWeekResolvedWorkingTime = false;
@@ -257,6 +341,24 @@ export function computeJobWeeklyOvertimeRows(
           }
         }
       }
+
+      const dayBreakMinutes = getDayLongestBreakMinutes(row.assignment, {
+        dayCode: row.dayCode,
+        isHoliday: Boolean(row.usesHolidayTimetable),
+        targetDate: row.date,
+        role: dateJob.role,
+        terminal: dateJob.terminal,
+      });
+      if (dayBreakMinutes !== null && Number.isFinite(dayBreakMinutes)) {
+        if (longestBreakMinutes === null || dayBreakMinutes > longestBreakMinutes) {
+          longestBreakMinutes = dayBreakMinutes;
+          longestBreakDays = [row.dayCode];
+        } else if (dayBreakMinutes === longestBreakMinutes) {
+          if (!longestBreakDays.includes(row.dayCode)) {
+            longestBreakDays.push(row.dayCode);
+          }
+        }
+      }
     }
 
     const usesFlagFallback =
@@ -307,6 +409,11 @@ export function computeJobWeeklyOvertimeRows(
         hasMissingWeekDutyTime);
 
     const noNumericTotals = usesFlagFallback || usesDrillFallback;
+    const effectiveLongestBreakMinutes = noNumericTotals ? null : longestBreakMinutes;
+    const longestBreakDaysLabel =
+      effectiveLongestBreakMinutes !== null && longestBreakDays.length > 0
+        ? formatDaysLabel(longestBreakDays) || null
+        : null;
 
     return {
       job,
@@ -330,6 +437,9 @@ export function computeJobWeeklyOvertimeRows(
           ? 'Drill'
           : formatDurationMinutes(paidMinutes),
       paidDecimalFormatted: noNumericTotals ? null : formatDecimalHours(paidMinutes),
+      longestBreakMinutes: effectiveLongestBreakMinutes,
+      longestBreakFormatted: formatDurationMinutes(effectiveLongestBreakMinutes),
+      longestBreakDaysLabel,
       overtimeDaysCount: noNumericTotals ? 0 : overtimeDaysCount,
       workingHolidayDaysCount: noNumericTotals ? 0 : workingHolidayDaysCount,
       totalWorkedMinutes: !noNumericTotals && countedDays > 0 ? totalWorked : null,

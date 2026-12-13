@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
   FileUp,
   RefreshCw,
   Trash2,
@@ -1200,6 +1201,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     const inactiveList = inactiveCrewBoards[source];
     const isParsing = parsingSource === source;
     const fileCount = src.files.length;
+    const loadedCrewBoardCount = fileCount + scheduledList.length;
     const hasListRows =
       src.files.length > 0 || scheduledList.length > 0 || inactiveList.length > 0;
 
@@ -1233,12 +1235,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           />
           <FileUp className="h-6 w-6 text-slate-400" />
           <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
-            {label} Crew Board (PDF / Word)
+            {label} Crew Board
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {isParsing
               ? `Reading section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-              : `${fileCount} of ${MAX_CREWBOARD_FILES_PER_DIVISION} active file loaded${scheduledList.length > 0 ? ` · ${scheduledList.length} scheduled` : ''}${inactiveList.length > 0 ? ` · ${inactiveList.length} inactive` : ''} · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+              : `${loadedCrewBoardCount} of 2 Crew Boards loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
           </p>
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -1484,6 +1486,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
     const inactiveList = inactiveTimetables[source];
     const isParsing = parsingTimetableSource === source;
     const fileCount = src.files.length;
+    const loadedTimetableCount = fileCount + scheduledList.length;
     const hasListRows =
       src.files.length > 0 || scheduledList.length > 0 || inactiveList.length > 0;
 
@@ -1521,12 +1524,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
           />
           <FileUp className="h-6 w-6 text-slate-400" />
           <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
-            {label} Employee Schedule (PDF / Word)
+            {label} Employee Schedule
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {isParsing
               ? `Reading section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-              : `${fileCount} of ${MAX_TIMETABLE_FILES_PER_DIVISION} active file loaded${scheduledList.length > 0 ? ` · ${scheduledList.length} scheduled` : ''}${inactiveList.length > 0 ? ` · ${inactiveList.length} inactive` : ''} · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+              : `${loadedTimetableCount} of 2 Employee Schedules loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
           </p>
           <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
             <button
@@ -1763,23 +1766,6 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   };
 
   const renderSingleBulletinCard = () => {
-    const activeList = bulletins.filter((b) => isBulletinAnyJobActiveAt(b));
-    const highestActive = activeList[0] || bulletins[0] || null;
-    const highestLabel = highestActive
-      ? formatBulletinLabel(
-          highestActive.bulletinNumber,
-          highestActive.sourceFile,
-          highestActive.bulletinCode,
-          highestActive.isRevised
-        )
-      : '';
-    const highestEffective = highestActive
-      ? resolveBulletinEffectiveFromFilename(highestActive.sourceFile).effectiveDate ||
-        (highestActive.effectiveIsoDate ? isoDateToUs(highestActive.effectiveIsoDate) : '') ||
-        highestActive.effectiveDate ||
-        ''
-      : '';
-
     return (
       <div
         onDragOver={(e) => {
@@ -1814,9 +1800,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
           {parsingBulletin
             ? `Reading ${bulletinBatchLabel ? `${bulletinBatchLabel} · ` : ''}section ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-            : highestActive
-              ? `${bulletins.length} of ${MAX_BULLETINS} bulletins loaded${inactiveBulletins.length > 0 ? ` · ${inactiveBulletins.length} inactive` : ''} · ${activeList.length > 0 ? 'Active' : 'Scheduled'}: ${highestLabel}${highestEffective ? ` is Effective ${highestEffective}` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`
-              : `0 of ${MAX_BULLETINS} bulletins loaded${inactiveBulletins.length > 0 ? ` · ${inactiveBulletins.length} inactive` : ''} · Format: WW-YYT or Bulletin WW-YYT · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
+            : `${bulletins.length} of ${MAX_BULLETINS} Bulletins loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB each`}
         </p>
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
           <button
@@ -1917,6 +1901,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
               )}
             </button>
           )}
+          <a
+            href="https://utulocal60.com/daily-docs/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <span>utulocal60</span>
+            <ExternalLink className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
+          </a>
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-3">
@@ -1988,7 +1981,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       {/* Active Crew Board Sources (Hoboken + Newark -> One Pooled Resource, Active File Only) */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-          Crew Board Sources (PDF / Word)
+          Crew Board
         </h3>
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -2000,7 +1993,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       {/* Active Employee Schedule Sources (Hoboken + Newark -> One Pooled Resource, Active File Only) */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-          Employee Schedule Sources (PDF / Word)
+          Employee Schedule
         </h3>
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -2012,7 +2005,10 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
       {/* Bulletin Source (Single Source Merging into Crew Board by A-BT Bulletin Number) */}
       <section className="rounded-lg border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-          Bulletin
+          Bulletin{' '}
+          <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+            (Ensure all relevant Bulletins are uploaded)
+          </span>
         </h3>
 
         <div className="mt-4">{renderSingleBulletinCard()}</div>
@@ -2057,11 +2053,15 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                           <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
                             Highest Active
                           </span>
-                        ) : !inEffectNow ? (
+                        ) : inEffectNow ? (
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                            Active
+                          </span>
+                        ) : (
                           <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                             Scheduled
                           </span>
-                        ) : null}
+                        )}
                         <span className="text-xs text-slate-500 dark:text-slate-400">
                           {formatBulletinActionSummary(b.jobs)}
                           {b.expiresDate ? ` · Expires ${b.expiresDate}` : ''}
@@ -2244,12 +2244,12 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
             />
             <FileUp className="h-6 w-6 text-slate-400" />
             <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
-              Roster (PDF / Word)
+              Roster
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               {parsingRoster
                 ? `Reading page ${pdfProgress?.cur || 0} of ${pdfProgress?.total || 0}...`
-                : `${roster ? 1 : 0} of ${MAX_ROSTER_FILES} file loaded · Filename must include "roster" · Max ${MAX_SOURCE_FILE_SIZE_MB} MB`}
+                : `${roster ? 1 : 0} of ${MAX_ROSTER_FILES} Roster loaded · Max ${MAX_SOURCE_FILE_SIZE_MB} MB`}
             </p>
             <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
               <button

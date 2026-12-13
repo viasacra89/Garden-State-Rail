@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDownUp,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -14,17 +13,22 @@ import {
   CrewJob,
   DIVISIONS,
 } from '../types/schedule';
-import { OffDutyLookupFn } from '../hooks/useTimetableStore';
+import {
+  AssignmentCodeLookupFn,
+  OffDutyLookupFn,
+} from '../hooks/useTimetableStore';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
   getHolidayWeekOptions,
   JobWeeklyOvertimeRow,
   OVERTIME_PAGE_SIZE,
+  OvertimeRoleFilter,
   OvertimeScheduleMode,
   OvertimeViewState,
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
+import { normalizeCrewRole } from '../utils/crewboardParser';
 import {
   getPendingEffectiveDateInfo,
   getWeekDates,
@@ -45,6 +49,7 @@ interface OvertimeDirectoryViewProps {
   allJobs: CrewJob[];
   todayIso: string;
   getOffDutyTime: OffDutyLookupFn;
+  resolveAssignmentCode?: AssignmentCodeLookupFn;
   getJobForDate?: (job: CrewJob, isoDate: string) => CrewJob;
   precomputedRows?: JobWeeklyOvertimeRow[];
   viewState?: OvertimeViewState;
@@ -58,6 +63,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   allJobs,
   todayIso,
   getOffDutyTime,
+  resolveAssignmentCode,
   getJobForDate,
   precomputedRows,
   viewState,
@@ -73,9 +79,9 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   const {
     search,
     terminalFilter,
+    roleFilter,
     scheduleMode,
     weekStartIso,
-    sortDirection,
     page,
     lastSelectedJobId,
   } = currentState;
@@ -103,6 +109,8 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
     updateState((prev) => ({ ...prev, search: nextSearch }));
   const setTerminalFilter = (nextTerminal: string) =>
     updateState((prev) => ({ ...prev, terminalFilter: nextTerminal }));
+  const setRoleFilter = (nextRole: OvertimeRoleFilter) =>
+    updateState((prev) => ({ ...prev, roleFilter: nextRole }));
   const setScheduleMode = (nextMode: OvertimeScheduleMode) =>
     updateState((prev) => ({
       ...prev,
@@ -118,13 +126,6 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       scheduleMode: 'holiday',
       weekStartIso: nextWeekStart,
     }));
-  const setSortDirection = (
-    updater: 'desc' | 'asc' | ((prev: 'desc' | 'asc') => 'desc' | 'asc')
-  ) =>
-    updateState((prev) => ({
-      ...prev,
-      sortDirection: typeof updater === 'function' ? updater(prev.sortDirection) : updater,
-    }));
   const setPage = (updater: number | ((prev: number) => number)) =>
     updateState((prev) => ({
       ...prev,
@@ -139,7 +140,10 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
         selectedWeekReferenceIso,
         getOffDutyTime,
         getJobForDate,
-        { ignoreHolidays: scheduleMode === 'normal' }
+        {
+          ignoreHolidays: scheduleMode === 'normal',
+          resolveAssignmentCode,
+        }
       ),
     [
       precomputedRows,
@@ -147,13 +151,14 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       selectedWeekReferenceIso,
       scheduleMode,
       getOffDutyTime,
+      resolveAssignmentCode,
       getJobForDate,
     ]
   );
 
   const sortedRows = useMemo(
-    () => sortJobWeeklyOvertimeRows(computedRows, sortDirection),
-    [computedRows, sortDirection]
+    () => sortJobWeeklyOvertimeRows(computedRows, 'desc'),
+    [computedRows]
   );
 
   const terminalOptions = useMemo(() => {
@@ -180,12 +185,17 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
         const itemTerminalKey = (item.job.terminal || '').trim().toLowerCase();
         if (itemTerminalKey !== selectedTerminalKey) return false;
       }
+      if (roleFilter) {
+        const itemRole =
+          normalizeCrewRole(item.job.role) || (item.job.role || '').trim().toUpperCase();
+        if (itemRole !== roleFilter) return false;
+      }
       if (!q) return true;
-      const haystack = `${item.job.symbol} ${item.job.role} ${item.isFlagman ? 'flag flagman cofl' : ''} ${item.job.terminal} ${item.workingDaysLabel}`.toLowerCase();
+      const haystack = `${item.job.symbol} ${item.isFlagman ? 'flag flagman' : ''} ${item.job.terminal} ${item.workingDaysLabel}`.toLowerCase();
       if (haystack.includes(q)) return true;
       return qCompact.length > 0 && haystack.replace(/[-–—_\s]+/g, '').includes(qCompact);
     });
-  }, [sortedRows, search, terminalFilter]);
+  }, [sortedRows, search, terminalFilter, roleFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / OVERTIME_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -197,6 +207,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
         if (
           prev.search === '' &&
           prev.terminalFilter === '' &&
+          prev.roleFilter === '' &&
           prev.weekStartIso === null &&
           prev.page === 1 &&
           prev.lastSelectedJobId === null
@@ -207,6 +218,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
           ...prev,
           search: '',
           terminalFilter: '',
+          roleFilter: '',
           weekStartIso: null,
           page: 1,
           lastSelectedJobId: null,
@@ -263,6 +275,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   const clearFilters = () => {
     setSearch('');
     setTerminalFilter('');
+    setRoleFilter('');
     setPage(1);
   };
 
@@ -293,7 +306,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                     setSearch(e.target.value);
                     setPage(1);
                   }}
-                  placeholder="Search job, role, Flagman, terminal..."
+                  placeholder="Search job, terminal..."
                   className="h-11 w-full rounded-md border border-slate-300 bg-white pl-8 pr-7 text-base text-slate-900 outline-none focus:border-blue-600 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:h-9 sm:text-xs"
                 />
                 {search && (
@@ -332,19 +345,24 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+              <select
+                value={roleFilter}
+                onChange={(e) => {
+                  setRoleFilter(e.target.value as OvertimeRoleFilter);
                   setPage(1);
                 }}
-                className="inline-flex h-11 w-[136px] shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800 sm:h-9"
+                aria-label="Filter by role"
+                className={`h-11 w-[136px] shrink-0 truncate rounded-md border bg-white px-2.5 text-base font-medium outline-none transition-colors focus:border-blue-600 dark:bg-slate-950 sm:h-9 sm:text-xs ${
+                  roleFilter
+                    ? 'border-blue-500 text-slate-900 dark:border-blue-500 dark:text-slate-100'
+                    : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                }`}
               >
-                <ArrowDownUp className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                <span className="whitespace-nowrap">
-                  {sortDirection === 'desc' ? 'Highest OT' : 'Lowest OT'}
-                </span>
-              </button>
+                <option value="">All Roles</option>
+                <option value="TC">TC</option>
+                <option value="AC">AC</option>
+                <option value="CO">CO</option>
+              </select>
             </div>
 
             <div className="grid w-full grid-cols-[minmax(0,1fr)_136px] items-center gap-2">
@@ -461,25 +479,23 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-                    <th className="w-12 px-4 py-2.5 font-semibold">#</th>
-                    <th className="px-3 py-2.5 font-semibold">Job</th>
+                    <th className="pl-4 pr-3 py-2.5 font-semibold">Job</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Terminal</th>
                     <th className="px-3 py-2.5 font-semibold">Working Days</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">On Duty</th>
                     <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
                       Weekly Overtime
                     </th>
-                    <th className="w-44 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
-                      Paid Hours{' '}
-                      <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500">
-                        (Normalized)
-                      </span>
+                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                      Paid Hours
+                    </th>
+                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                      Longest Break
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {pageRows.map((item, idx) => {
-                    const rank = (safePage - 1) * OVERTIME_PAGE_SIZE + idx + 1;
+                  {pageRows.map((item) => {
                     const hasPositiveOt =
                       item.overtimeMinutes !== null && item.overtimeMinutes > 0;
 
@@ -503,10 +519,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                           isLastSelected ? 'bg-blue-50/70 dark:bg-blue-950/35' : ''
                         }`}
                       >
-                        <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500">
-                          {rank}
-                        </td>
-                        <td className="px-3 py-3">
+                        <td className="pl-4 pr-3 py-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-slate-900 dark:text-white">
                               <span>{item.job.symbol} {item.job.role}</span>
@@ -614,6 +627,22 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                           {item.paidDecimalFormatted && (
                             <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                               {item.paidDecimalFormatted}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div
+                            className={`font-mono text-sm font-semibold tabular-nums ${
+                              item.longestBreakMinutes !== null
+                                ? 'text-slate-900 dark:text-white'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {item.longestBreakFormatted}
+                          </div>
+                          {item.longestBreakDaysLabel && (
+                            <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.longestBreakDaysLabel}
                             </div>
                           )}
                         </td>

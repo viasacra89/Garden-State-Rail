@@ -590,6 +590,20 @@ export type OffDutyLookupFn = (
   }
 ) => string;
 
+export type AssignmentCodeLookupFn = (
+  rawCode: string,
+  options?: {
+    service?: TrainServiceType;
+    dayCode?: DayCode;
+    isHoliday?: boolean;
+    targetDate?: string;
+    role?: string;
+    terminal?: string;
+    isFirstTrain?: boolean;
+    isLastTrain?: boolean;
+  }
+) => ResolvedTrainLookup;
+
 function formatDutyTime(raw: string | undefined | null, addMinutes = 0): string {
   if (!raw) return '—';
   const trimmed = raw.trim();

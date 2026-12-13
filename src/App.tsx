@@ -699,7 +699,10 @@ export default function App() {
       overtimeTargetDate,
       timetable.getOffDutyTime,
       store.getJobForDate,
-      { ignoreHolidays: overtimeViewState.scheduleMode === 'normal' }
+      {
+        ignoreHolidays: overtimeViewState.scheduleMode === 'normal',
+        resolveAssignmentCode: timetable.resolveAssignmentCode,
+      }
     );
   }, [
     shouldComputeOvertime,
@@ -707,6 +710,7 @@ export default function App() {
     overtimeTargetDate,
     overtimeViewState.scheduleMode,
     timetable.getOffDutyTime,
+    timetable.resolveAssignmentCode,
     store.getJobForDate,
   ]);
   const navigateToTab = useCallback(
@@ -1160,6 +1164,7 @@ export default function App() {
       setOvertimeViewState((prev) =>
         prev.search === '' &&
         prev.terminalFilter === '' &&
+        prev.roleFilter === '' &&
         prev.weekStartIso === null &&
         prev.page === 1 &&
         prev.lastSelectedJobId === null
@@ -1168,6 +1173,7 @@ export default function App() {
               ...prev,
               search: '',
               terminalFilter: '',
+              roleFilter: '',
               weekStartIso: null,
               page: 1,
               lastSelectedJobId: null,
@@ -1644,6 +1650,7 @@ export default function App() {
                 allJobs={store.pooledJobs}
                 todayIso={store.todayIso}
                 getOffDutyTime={timetable.getOffDutyTime}
+                resolveAssignmentCode={timetable.resolveAssignmentCode}
                 getJobForDate={store.getJobForDate}
                 precomputedRows={precomputedOvertimeRows}
                 viewState={overtimeViewState}
