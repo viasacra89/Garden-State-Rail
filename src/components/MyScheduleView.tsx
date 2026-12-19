@@ -27,6 +27,8 @@ import {
   calculatePaidHoursMinutes,
   calculateTotalHours,
   calculateWeeklyOvertimeMinutes,
+  CREW_BOARD_HOURS_ERROR_MESSAGE,
+  CREW_BOARD_HOURS_ERROR_SHORT_LABEL,
   formatDecimalHours,
   formatDurationMinutes,
   formatHosType,
@@ -39,6 +41,7 @@ import {
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
   INCOMPLETE_CREW_BOARD_MESSAGE,
+  isTotalHoursExceedingLimit,
   parseAssignmentLegs,
   parseISODate,
   resolveJobForDate,
@@ -363,6 +366,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           durationMinutes: HOLIDAY_OFF_MINUTES,
           totalHours: formatDurationMinutes(HOLIDAY_OFF_MINUTES),
           isIncomplete: false,
+          isExcessiveHours: false,
           isWorkingHoliday: false,
           isFlagman: isRowFlagman,
           usesFlagFallback: usesRowFlagFallback,
@@ -394,6 +398,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         isOff || usesRowFlagFallback || isRowDrill
           ? null
           : calculateDurationMinutes(row.onDuty, offDuty);
+      const isExcessiveHours =
+        !isOff &&
+        !usesRowFlagFallback &&
+        !isRowDrill &&
+        isTotalHoursExceedingLimit(durationMinutes);
       const totalHours = isRowDrill ? 'Drill' : formatDurationMinutes(durationMinutes);
       const hasWorkingDutyTime =
         !isOff && (hasValidDutyTime(offDuty) || durationMinutes !== null);
@@ -403,6 +412,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
         durationMinutes,
         totalHours,
         isIncomplete,
+        isExcessiveHours,
         isWorkingHoliday,
         isFlagman: isRowFlagman,
         usesFlagFallback: usesRowFlagFallback,
@@ -1518,11 +1528,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     const isIncomplete =
       !useActiveFlagFallback &&
       (!hasValidDutyTime(r.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
+    const rowDurationMinutes =
+      useActiveFlagFallback || isDrill ? null : calculateDurationMinutes(r.onDuty, rowOffDuty);
+    const isExcessiveHours =
+      !useActiveFlagFallback && !isDrill && isTotalHoursExceedingLimit(rowDurationMinutes);
     return {
       rule: r,
       rowOffDuty,
       rowTotalHours: useActiveFlagFallback ? '—' : calculateTotalHours(r.onDuty, rowOffDuty),
       isIncomplete,
+      isExcessiveHours,
     };
   });
 
@@ -1541,11 +1556,16 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     const isIncomplete =
       !useActiveFlagFallback &&
       (!hasValidDutyTime(h.onDuty) || (!isDrill && !hasValidDutyTime(rowOffDuty)));
+    const rowDurationMinutes =
+      useActiveFlagFallback || isDrill ? null : calculateDurationMinutes(h.onDuty, rowOffDuty);
+    const isExcessiveHours =
+      !useActiveFlagFallback && !isDrill && isTotalHoursExceedingLimit(rowDurationMinutes);
     return {
       rule: h,
       rowOffDuty,
       rowTotalHours: useActiveFlagFallback ? '—' : calculateTotalHours(h.onDuty, rowOffDuty),
       isIncomplete,
+      isExcessiveHours,
     };
   });
 
@@ -1561,6 +1581,11 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     resolvedOffDuty !== 'Drill' &&
     !hasValidDutyTime(resolvedOffDuty);
   const isTodayIncomplete = isTodayOnDutyMissing || isTodayOffDutyMissing;
+  const isTodayExcessiveHours =
+    !useActiveFlagFallback &&
+    isActiveDayWorking &&
+    !isDailyDrill &&
+    isTotalHoursExceedingLimit(resolvedTotalMinutes);
   const isJobGloballyIncomplete =
     !useActiveFlagFallback &&
     ((activeJob.regularSchedules.length === 0 && activeJob.holidaySchedules.length === 0) ||
@@ -1571,11 +1596,17 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
   const hasIncompleteWeekRow =
     !useMyJobFlagFallback &&
     (weekRowSummaries.some((item) => item.isIncomplete) || isJobGloballyIncomplete);
+  const hasExcessiveWeekRow =
+    !useMyJobFlagFallback && weekRowSummaries.some((item) => item.isExcessiveHours);
   const hasIncompleteRegularRow =
     !useActiveFlagFallback &&
     (regularScheduleRows.length === 0 || regularScheduleRows.some((item) => item.isIncomplete));
+  const hasExcessiveRegularRow =
+    !useActiveFlagFallback && regularScheduleRows.some((item) => item.isExcessiveHours);
   const hasIncompleteHolidayRow =
     !useActiveFlagFallback && holidayScheduleRows.some((item) => item.isIncomplete);
+  const hasExcessiveHolidayRow =
+    !useActiveFlagFallback && holidayScheduleRows.some((item) => item.isExcessiveHours);
 
   const todayPendingInfo = getPendingEffectiveDateInfo(activeJob, selectedDate);
   let weekPendingInfo = getPendingEffectiveDateInfo(null);
@@ -1878,11 +1909,23 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Total Hours
             </div>
-            <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white xl:text-2xl">
+            <div
+              className={`mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums xl:text-2xl ${
+                isTodayExcessiveHours
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-900 dark:text-white'
+              }`}
+            >
               {resolvedTotalHours}
             </div>
             {resolvedTotalDecimalHours && (
-              <div className="mt-0.5 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+              <div
+                className={`mt-0.5 font-mono text-xs tabular-nums ${
+                  isTodayExcessiveHours
+                    ? 'font-semibold text-red-600 dark:text-red-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
                 {resolvedTotalDecimalHours}
               </div>
             )}
@@ -1930,15 +1973,28 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
             <span>Flag</span>
           </div>
-        ) : showTodayIncompleteError ? (
-          <div
-            role="alert"
-            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-          </div>
-        ) : null}
+        ) : (
+          <>
+            {showTodayIncompleteError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+              </div>
+            )}
+            {isTodayExcessiveHours && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+              </div>
+            )}
+          </>
+        )}
 
         {/* Assignment Breakdown Section */}
         <div className="px-6 py-5">
@@ -2250,15 +2306,28 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
             <span>Flag</span>
           </div>
-        ) : hasIncompleteWeekRow ? (
-          <div
-            role="alert"
-            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-          </div>
-        ) : null}
+        ) : (
+          <>
+            {hasIncompleteWeekRow && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+              </div>
+            )}
+            {hasExcessiveWeekRow && (
+              <div
+                role="alert"
+                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+              </div>
+            )}
+          </>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
@@ -2275,7 +2344,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours, isIncomplete, usesFlagFallback: isRowFlagFallback }) => {
+              {weekRowSummaries.map(({ row, offDuty: rowOffDuty, totalHours: rowTotalHours, isIncomplete, isExcessiveHours, usesFlagFallback: isRowFlagFallback }) => {
                 const isSelected = row.date === selectedDate;
                 const isToday = row.date === todayStr;
                 const isRowWorking =
@@ -2330,7 +2399,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     >
                       {formatTime(rowOffDuty) || '—'}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums text-slate-700 dark:text-slate-300">
+                    <td
+                      className={`whitespace-nowrap px-4 py-3 font-mono text-sm tabular-nums ${
+                        isExcessiveHours
+                          ? 'font-semibold text-red-600 dark:text-red-400'
+                          : 'text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
                       {rowTotalHours}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
@@ -2343,6 +2418,10 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       {isIncomplete ? (
                         <span className="font-semibold text-red-600 dark:text-red-400">
                           Incomplete Times
+                        </span>
+                      ) : isExcessiveHours ? (
+                        <span className="font-semibold text-red-600 dark:text-red-400">
+                          {CREW_BOARD_HOURS_ERROR_SHORT_LABEL}
                         </span>
                       ) : row.status === 'SCHEDULED' ? (
                         <span className="font-medium text-emerald-700 dark:text-emerald-400">
@@ -2395,12 +2474,22 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
                     Flag
                   </span>
-                ) : hasIncompleteRegularRow ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    Incomplete
-                  </span>
-                ) : null}
+                ) : (
+                  <>
+                    {hasIncompleteRegularRow && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        Incomplete
+                      </span>
+                    )}
+                    {hasExcessiveRegularRow && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        {CREW_BOARD_HOURS_ERROR_SHORT_LABEL}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Relief Days:{' '}
@@ -2428,15 +2517,28 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
                   <span>Flag</span>
                 </div>
-              ) : hasIncompleteRegularRow ? (
-                <div
-                  role="alert"
-                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                >
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                  <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-                </div>
-              ) : null}
+              ) : (
+                <>
+                  {hasIncompleteRegularRow && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                    </div>
+                  )}
+                  {hasExcessiveRegularRow && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+                    </div>
+                  )}
+                </>
+              )}
               {regularScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No regular weekly assignments listed for {activeJob.symbol} ({activeJob.role}).
@@ -2455,7 +2557,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {regularScheduleRows.map(({ rule: r, rowOffDuty, rowTotalHours }) => {
+                      {regularScheduleRows.map(({ rule: r, rowOffDuty, rowTotalHours, isExcessiveHours }) => {
                         const rowOnDutyMissing = !useActiveFlagFallback && !hasValidDutyTime(r.onDuty);
                         const rowOffDutyMissing =
                           !useActiveFlagFallback &&
@@ -2483,7 +2585,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             >
                               {formatTime(rowOffDuty) || '—'}
                             </td>
-                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            <td
+                              className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                                isExcessiveHours
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
                               {rowTotalHours}
                             </td>
                             <td className="whitespace-nowrap px-4 py-2.5 font-mono text-slate-700 dark:text-slate-300">
@@ -2526,12 +2634,22 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
                     Flag
                   </span>
-                ) : hasIncompleteHolidayRow ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    Incomplete
-                  </span>
-                ) : null}
+                ) : (
+                  <>
+                    {hasIncompleteHolidayRow && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        Incomplete
+                      </span>
+                    )}
+                    {hasExcessiveHolidayRow && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        {CREW_BOARD_HOURS_ERROR_SHORT_LABEL}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Working Holidays:{' '}
@@ -2553,15 +2671,28 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                 <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
                   <span>Flag</span>
                 </div>
-              ) : hasIncompleteHolidayRow ? (
-                <div
-                  role="alert"
-                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                >
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                  <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-                </div>
-              ) : null}
+              ) : (
+                <>
+                  {hasIncompleteHolidayRow && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                    </div>
+                  )}
+                  {hasExcessiveHolidayRow && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                    >
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                      <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+                    </div>
+                  )}
+                </>
+              )}
               {holidayScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                   No holiday overrides listed on the crewboard for {activeJob.symbol} ({activeJob.role}).
@@ -2580,7 +2711,7 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {holidayScheduleRows.map(({ rule: h, rowOffDuty, rowTotalHours }) => {
+                      {holidayScheduleRows.map(({ rule: h, rowOffDuty, rowTotalHours, isExcessiveHours }) => {
                         const rowOnDutyMissing = !useActiveFlagFallback && !hasValidDutyTime(h.onDuty);
                         const rowOffDutyMissing =
                           !useActiveFlagFallback &&
@@ -2611,7 +2742,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                             >
                               {formatTime(rowOffDuty) || '—'}
                             </td>
-                            <td className="whitespace-nowrap px-4 py-2.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                            <td
+                              className={`whitespace-nowrap px-4 py-2.5 font-mono tabular-nums ${
+                                isExcessiveHours
+                                  ? 'font-semibold text-red-600 dark:text-red-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
                               {rowTotalHours}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">

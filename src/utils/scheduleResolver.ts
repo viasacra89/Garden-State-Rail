@@ -189,6 +189,21 @@ export function hasValidDutyTime(timeStr?: string | null): boolean {
 export const INCOMPLETE_CREW_BOARD_MESSAGE =
   'INCOMPLETE INFORMATION IN THE CREW BOARD OR BULLETIN';
 
+export const MAX_VALID_TOTAL_HOURS_MINUTES = 16 * 60;
+
+export const CREW_BOARD_HOURS_ERROR_MESSAGE =
+  'ERROR IN THE CREW BOARD OR BULLETIN (TOTAL HOURS > 16H)';
+
+export const CREW_BOARD_HOURS_ERROR_SHORT_LABEL = 'Crew Board / Bulletin Error';
+
+export function isTotalHoursExceedingLimit(totalMinutes: number | null | undefined): boolean {
+  return (
+    typeof totalMinutes === 'number' &&
+    Number.isFinite(totalMinutes) &&
+    totalMinutes > MAX_VALID_TOTAL_HOURS_MINUTES
+  );
+}
+
 export interface PendingEffectiveDateInfo {
   isPending: boolean;
   effectiveIsoDate: string | null;

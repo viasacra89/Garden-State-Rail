@@ -26,6 +26,7 @@ import {
   getWeekDates,
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
+  isTotalHoursExceedingLimit,
   parseAssignmentLegs,
   parseISODate,
   resolveJobForDate,
@@ -55,6 +56,7 @@ export interface JobWeeklyOvertimeRow {
   workingHolidayDaysCount: number;
   totalWorkedMinutes: number | null;
   hasIncompleteDutyTime: boolean;
+  hasExcessiveTotalHours: boolean;
 }
 
 export type OvertimeScheduleMode = 'normal' | 'holiday';
@@ -256,6 +258,7 @@ export function computeJobWeeklyOvertimeRows(
     let hasAnyWorkingDay = false;
     let hasHolidayOff = false;
     let hasMissingWeekDutyTime = false;
+    let hasExcessiveWeekTotalHours = false;
     let longestBreakMinutes: number | null = null;
     let longestBreakDays: DayCode[] = [];
 
@@ -311,6 +314,9 @@ export function computeJobWeeklyOvertimeRows(
         hasDrillDay = true;
       }
       const duration = calculateDurationMinutes(row.onDuty, offDuty);
+      if (isTotalHoursExceedingLimit(duration)) {
+        hasExcessiveWeekTotalHours = true;
+      }
       if (hasValidDutyTime(offDuty) || (duration !== null && Number.isFinite(duration))) {
         hasWeekResolvedWorkingTime = true;
       }
@@ -407,6 +413,7 @@ export function computeJobWeeklyOvertimeRows(
         !hasValidDutyTime(primaryOnDuty) ||
         hasMissingRuleOnDuty ||
         hasMissingWeekDutyTime);
+    const hasExcessiveTotalHours = !usesFlagFallback && hasExcessiveWeekTotalHours;
 
     const noNumericTotals = usesFlagFallback || usesDrillFallback;
     const effectiveLongestBreakMinutes = noNumericTotals ? null : longestBreakMinutes;
@@ -444,6 +451,7 @@ export function computeJobWeeklyOvertimeRows(
       workingHolidayDaysCount: noNumericTotals ? 0 : workingHolidayDaysCount,
       totalWorkedMinutes: !noNumericTotals && countedDays > 0 ? totalWorked : null,
       hasIncompleteDutyTime,
+      hasExcessiveTotalHours,
     };
   });
 }
