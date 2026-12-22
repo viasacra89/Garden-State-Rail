@@ -37,6 +37,7 @@ export interface AppHistoryState {
   kind: 'guard' | 'screen';
   seq: number;
   pos: number;
+  rootPos: number;
   guarded: boolean;
   snapshot: AppUiSnapshot;
 }
@@ -122,16 +123,22 @@ export function getRootScreenPos(guarded: boolean): number {
   return guarded ? 1 : 0;
 }
 
-export function getTabBasePos(tab: ActiveTab, guarded: boolean): number {
-  return getRootScreenPos(guarded) + (tab === DEFAULT_TAB ? 0 : 1);
+export function getTabBasePos(tab: ActiveTab, rootPos: number): number {
+  return rootPos + (tab === DEFAULT_TAB ? 0 : 1);
 }
 
-export function createGuardHistoryState(seq: number, pos = 0): AppHistoryState {
+export function createGuardHistoryState(
+  seq: number,
+  pos = 0,
+  rootPos = Math.max(1, pos + 1)
+): AppHistoryState {
+  const safePos = Math.max(0, Math.floor(pos));
   return {
     gsRail: true,
     kind: 'guard',
     seq,
-    pos: Math.max(0, Math.floor(pos)),
+    pos: safePos,
+    rootPos: Math.max(safePos + 1, Math.floor(rootPos)),
     guarded: true,
     snapshot: { ...DEFAULT_UI_SNAPSHOT },
   };
@@ -141,13 +148,16 @@ export function createScreenHistoryState(
   snapshot: AppUiSnapshot,
   seq: number,
   pos = 0,
-  guarded = false
+  guarded = false,
+  rootPos = guarded ? 1 : 0
 ): AppHistoryState {
+  const safePos = Math.max(0, Math.floor(pos));
   return {
     gsRail: true,
     kind: 'screen',
     seq,
-    pos: Math.max(0, Math.floor(pos)),
+    pos: safePos,
+    rootPos: Math.max(guarded ? 1 : 0, Math.floor(rootPos)),
     guarded,
     snapshot: sanitizeUiSnapshot(snapshot),
   };
@@ -167,11 +177,19 @@ export function readAppHistoryState(raw: unknown): AppHistoryState | null {
       ? Math.floor(candidate.pos)
       : 0;
   const guarded = candidate.kind === 'guard' || candidate.guarded === true;
+  const defaultRootPos = candidate.kind === 'guard' ? pos + 1 : guarded ? 1 : 0;
+  const rootPos =
+    typeof candidate.rootPos === 'number' &&
+    Number.isFinite(candidate.rootPos) &&
+    candidate.rootPos >= 0
+      ? Math.floor(candidate.rootPos)
+      : defaultRootPos;
   return {
     gsRail: true,
     kind: candidate.kind,
     seq,
     pos,
+    rootPos,
     guarded,
     snapshot:
       candidate.kind === 'guard'
@@ -268,10 +286,7 @@ export function shouldGuardRootHistory(existing: AppHistoryState | null): boolea
   } catch {
     // ignore
   }
-  if (isAppleStandalonePlatform()) {
-    return true;
-  }
-  if (detectStandalone() && hasPreAppBrowserHistory(existing)) {
+  if (isAppleStandalonePlatform() || detectStandalone()) {
     return true;
   }
   return false;

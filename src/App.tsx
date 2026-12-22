@@ -251,6 +251,7 @@ export default function App() {
 
   const historySeqRef = useRef(1);
   const guardedRef = useRef(false);
+  const guardUserActivatedRef = useRef(false);
   const rootPosRef = useRef(0);
   const currentPosRef = useRef(initialTabState.activeTab === DEFAULT_TAB ? 0 : 1);
   const pendingGoRef = useRef<{
@@ -295,7 +296,13 @@ export default function App() {
       const seq = historySeqRef.current++;
       try {
         window.history.pushState(
-          createScreenHistoryState(nextSnapshot, seq, nextPos, guardedRef.current),
+          createScreenHistoryState(
+            nextSnapshot,
+            seq,
+            nextPos,
+            guardedRef.current,
+            rootPosRef.current
+          ),
           '',
           getCurrentBaseUrl()
         );
@@ -323,7 +330,13 @@ export default function App() {
       const seq = historySeqRef.current++;
       try {
         window.history.replaceState(
-          createScreenHistoryState(nextSnapshot, seq, pos, guardedRef.current),
+          createScreenHistoryState(
+            nextSnapshot,
+            seq,
+            pos,
+            guardedRef.current,
+            rootPosRef.current
+          ),
           '',
           getCurrentBaseUrl()
         );
@@ -383,7 +396,7 @@ export default function App() {
   );
 
   const popCurrentOverlays = useCallback(() => {
-    const tabBasePos = getTabBasePos(uiSnapshotRef.current.tab, guardedRef.current);
+    const tabBasePos = getTabBasePos(uiSnapshotRef.current.tab, rootPosRef.current);
     popToTargetPos(tabBasePos, null);
   }, [popToTargetPos]);
 
@@ -405,28 +418,44 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.history) return;
 
+    const hasUserActivation = (): boolean => {
+      const navWithActivation = window.navigator as Navigator & {
+        userActivation?: { isActive?: boolean };
+      };
+      if (navWithActivation.userActivation) {
+        return navWithActivation.userActivation.isActive === true;
+      }
+      return true;
+    };
+
     const existing = readAppHistoryState(window.history.state);
     const isReload = isPageReload();
     const initialSnapshot: AppUiSnapshot = { ...uiSnapshotRef.current };
     const guarded = shouldGuardRootHistory(existing);
     guardedRef.current = guarded;
-    const rootPos = getRootScreenPos(guarded);
-    rootPosRef.current = rootPos;
+    guardUserActivatedRef.current = false;
+    const initialRootPos = existing?.guarded ? existing.rootPos : getRootScreenPos(guarded);
+    rootPosRef.current = initialRootPos;
     markHistoryBooted(guarded);
 
     const ensureGuardedChainFromZero = (targetSnapshot: AppUiSnapshot) => {
       const guardSeq = historySeqRef.current++;
       const rootSeq = historySeqRef.current++;
-      window.history.replaceState(createGuardHistoryState(guardSeq, 0), '', getCurrentBaseUrl());
+      rootPosRef.current = 1;
+      window.history.replaceState(
+        createGuardHistoryState(guardSeq, 0, 1),
+        '',
+        getCurrentBaseUrl()
+      );
       window.history.pushState(
-        createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq, 1, true),
+        createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq, 1, true, 1),
         '',
         getCurrentBaseUrl()
       );
       if (targetSnapshot.tab !== DEFAULT_TAB) {
         const tabSeq = historySeqRef.current++;
         window.history.pushState(
-          createScreenHistoryState(targetSnapshot, tabSeq, 2, true),
+          createScreenHistoryState(targetSnapshot, tabSeq, 2, true, 1),
           '',
           getCurrentBaseUrl()
         );
@@ -440,44 +469,70 @@ export default function App() {
       if (existing && existing.kind === 'guard') {
         historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
         guardedRef.current = true;
-        rootPosRef.current = existing.pos + 1;
-        const nextPos = rootPosRef.current;
+        const nextRootPos = existing.pos + 1;
+        rootPosRef.current = nextRootPos;
         window.history.pushState(
-          createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, nextPos, true),
+          createScreenHistoryState(
+            { ...DEFAULT_UI_SNAPSHOT },
+            historySeqRef.current++,
+            nextRootPos,
+            true,
+            nextRootPos
+          ),
           '',
           getCurrentBaseUrl()
         );
         if (initialSnapshot.tab !== DEFAULT_TAB) {
           window.history.pushState(
-            createScreenHistoryState(initialSnapshot, historySeqRef.current++, nextPos + 1, true),
+            createScreenHistoryState(
+              initialSnapshot,
+              historySeqRef.current++,
+              nextRootPos + 1,
+              true,
+              nextRootPos
+            ),
             '',
             getCurrentBaseUrl()
           );
-          currentPosRef.current = nextPos + 1;
+          currentPosRef.current = nextRootPos + 1;
         } else {
-          currentPosRef.current = nextPos;
+          currentPosRef.current = nextRootPos;
         }
       } else if (existing && existing.kind === 'screen' && isReload) {
         historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
         if (guarded && !existing.guarded && existing.pos === 0) {
           ensureGuardedChainFromZero(initialSnapshot);
-        } else if (!guarded && existing.pos === 1 && initialSnapshot.tab !== DEFAULT_TAB && window.history.length <= 1) {
+        } else if (
+          !guarded &&
+          existing.pos === 1 &&
+          initialSnapshot.tab !== DEFAULT_TAB &&
+          window.history.length <= 1
+        ) {
+          rootPosRef.current = 0;
           window.history.replaceState(
-            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false),
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false, 0),
             '',
             getCurrentBaseUrl()
           );
           window.history.pushState(
-            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false),
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false, 0),
             '',
             getCurrentBaseUrl()
           );
           currentPosRef.current = 1;
         } else {
-          const restoredPos = Math.max(rootPos, existing.pos);
+          const restoredRootPos = existing.guarded ? existing.rootPos : initialRootPos;
+          rootPosRef.current = restoredRootPos;
+          const restoredPos = Math.max(restoredRootPos, existing.pos);
           currentPosRef.current = restoredPos;
           window.history.replaceState(
-            createScreenHistoryState(initialSnapshot, historySeqRef.current++, restoredPos, guarded),
+            createScreenHistoryState(
+              initialSnapshot,
+              historySeqRef.current++,
+              restoredPos,
+              guarded,
+              restoredRootPos
+            ),
             '',
             getCurrentBaseUrl()
           );
@@ -489,20 +544,22 @@ export default function App() {
         if (guarded) {
           ensureGuardedChainFromZero(initialSnapshot);
         } else if (initialSnapshot.tab !== DEFAULT_TAB) {
+          rootPosRef.current = 0;
           window.history.replaceState(
-            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false),
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false, 0),
             '',
             getCurrentBaseUrl()
           );
           window.history.pushState(
-            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false),
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false, 0),
             '',
             getCurrentBaseUrl()
           );
           currentPosRef.current = 1;
         } else {
+          rootPosRef.current = 0;
           window.history.replaceState(
-            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 0, false),
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 0, false, 0),
             '',
             getCurrentBaseUrl()
           );
@@ -513,27 +570,74 @@ export default function App() {
       // ignore History API restrictions
     }
 
+    const upgradeGuardWithUserActivation = (ev: Event) => {
+      if (!ev.isTrusted) return;
+      if (!guardedRef.current && !detectStandalone()) return;
+      if (guardUserActivatedRef.current) return;
+      if (pendingGoRef.current) return;
+      if (!hasUserActivation()) return;
+
+      const liveState = readAppHistoryState(window.history.state);
+      const livePos = liveState ? liveState.pos : currentPosRef.current;
+      if (liveState?.kind === 'screen' && livePos !== rootPosRef.current) {
+        return;
+      }
+
+      try {
+        guardedRef.current = true;
+        markHistoryBooted(true);
+        const guardPos = Math.max(0, livePos);
+        const nextRootPos = guardPos + 1;
+        const currentSnap = { ...uiSnapshotRef.current };
+        rootPosRef.current = nextRootPos;
+        currentPosRef.current = nextRootPos;
+        window.history.replaceState(
+          createGuardHistoryState(historySeqRef.current++, guardPos, nextRootPos),
+          '',
+          getCurrentBaseUrl()
+        );
+        window.history.pushState(
+          createScreenHistoryState(currentSnap, historySeqRef.current++, nextRootPos, true, nextRootPos),
+          '',
+          getCurrentBaseUrl()
+        );
+        guardUserActivatedRef.current = true;
+      } catch {
+        // ignore History API restrictions
+      }
+    };
+
     const restoreScreenSafely = (targetSnap: AppUiSnapshot, asGuardTrap: boolean) => {
+      guardUserActivatedRef.current = hasUserActivation();
       try {
         if (asGuardTrap || guardedRef.current || detectStandalone()) {
           guardedRef.current = true;
           markHistoryBooted(true);
-          const guardPos = 0;
-          const rootScreenPos = 1;
-          rootPosRef.current = rootScreenPos;
           const incomingState = readAppHistoryState(window.history.state);
           if (incomingState && incomingState.kind === 'guard') {
-            rootPosRef.current = incomingState.pos + 1;
             const pushedRootPos = incomingState.pos + 1;
+            rootPosRef.current = pushedRootPos;
             window.history.pushState(
-              createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, pushedRootPos, true),
+              createScreenHistoryState(
+                { ...DEFAULT_UI_SNAPSHOT },
+                historySeqRef.current++,
+                pushedRootPos,
+                true,
+                pushedRootPos
+              ),
               '',
               getCurrentBaseUrl()
             );
             if (targetSnap.tab !== DEFAULT_TAB || hasOpenOverlay(targetSnap)) {
               const targetPos = pushedRootPos + 1;
               window.history.pushState(
-                createScreenHistoryState(targetSnap, historySeqRef.current++, targetPos, true),
+                createScreenHistoryState(
+                  targetSnap,
+                  historySeqRef.current++,
+                  targetPos,
+                  true,
+                  pushedRootPos
+                ),
                 '',
                 getCurrentBaseUrl()
               );
@@ -542,20 +646,35 @@ export default function App() {
               currentPosRef.current = pushedRootPos;
             }
           } else {
+            const guardPos = 0;
+            const rootScreenPos = 1;
+            rootPosRef.current = rootScreenPos;
             window.history.replaceState(
-              createGuardHistoryState(historySeqRef.current++, guardPos),
+              createGuardHistoryState(historySeqRef.current++, guardPos, rootScreenPos),
               '',
               getCurrentBaseUrl()
             );
             window.history.pushState(
-              createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, rootScreenPos, true),
+              createScreenHistoryState(
+                { ...DEFAULT_UI_SNAPSHOT },
+                historySeqRef.current++,
+                rootScreenPos,
+                true,
+                rootScreenPos
+              ),
               '',
               getCurrentBaseUrl()
             );
             if (targetSnap.tab !== DEFAULT_TAB || hasOpenOverlay(targetSnap)) {
               const targetPos = rootScreenPos + 1;
               window.history.pushState(
-                createScreenHistoryState(targetSnap, historySeqRef.current++, targetPos, true),
+                createScreenHistoryState(
+                  targetSnap,
+                  historySeqRef.current++,
+                  targetPos,
+                  true,
+                  rootScreenPos
+                ),
                 '',
                 getCurrentBaseUrl()
               );
@@ -568,7 +687,7 @@ export default function App() {
           rootPosRef.current = 0;
           currentPosRef.current = 0;
           window.history.replaceState(
-            createScreenHistoryState(targetSnap, historySeqRef.current++, 0, false),
+            createScreenHistoryState(targetSnap, historySeqRef.current++, 0, false, 0),
             '',
             getCurrentBaseUrl()
           );
@@ -594,10 +713,20 @@ export default function App() {
         if (!incoming || incoming.kind === 'guard') {
           restoreScreenSafely(replaceTarget, incoming?.kind === 'guard');
         } else {
+          if (incoming.guarded) {
+            guardedRef.current = true;
+            rootPosRef.current = incoming.rootPos;
+          }
           currentPosRef.current = incoming.pos;
           try {
             window.history.replaceState(
-              createScreenHistoryState(replaceTarget, historySeqRef.current++, incoming.pos, guardedRef.current),
+              createScreenHistoryState(
+                replaceTarget,
+                historySeqRef.current++,
+                incoming.pos,
+                guardedRef.current,
+                rootPosRef.current
+              ),
               '',
               getCurrentBaseUrl()
             );
@@ -626,7 +755,7 @@ export default function App() {
 
       if (incoming.guarded) {
         guardedRef.current = true;
-        rootPosRef.current = 1;
+        rootPosRef.current = incoming.rootPos;
       }
       currentPosRef.current = incoming.pos;
 
@@ -636,7 +765,13 @@ export default function App() {
         currentPosRef.current = nextPos;
         try {
           window.history.pushState(
-            createScreenHistoryState(nextSnap, historySeqRef.current++, nextPos, guardedRef.current),
+            createScreenHistoryState(
+              nextSnap,
+              historySeqRef.current++,
+              nextPos,
+              guardedRef.current,
+              rootPosRef.current
+            ),
             '',
             getCurrentBaseUrl()
           );
@@ -668,7 +803,7 @@ export default function App() {
       if (state && state.kind === 'screen') {
         if (state.guarded) {
           guardedRef.current = true;
-          rootPosRef.current = 1;
+          rootPosRef.current = state.rootPos;
         }
         currentPosRef.current = state.pos;
         applySnapshotFromHistory(state.snapshot);
@@ -685,11 +820,17 @@ export default function App() {
       }
     };
 
+    window.addEventListener('pointerup', upgradeGuardWithUserActivation, true);
+    window.addEventListener('click', upgradeGuardWithUserActivation, true);
+    window.addEventListener('keydown', upgradeGuardWithUserActivation, true);
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('pageshow', handlePageShow);
 
     return () => {
       clearPendingGo();
+      window.removeEventListener('pointerup', upgradeGuardWithUserActivation, true);
+      window.removeEventListener('click', upgradeGuardWithUserActivation, true);
+      window.removeEventListener('keydown', upgradeGuardWithUserActivation, true);
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('pageshow', handlePageShow);
     };
