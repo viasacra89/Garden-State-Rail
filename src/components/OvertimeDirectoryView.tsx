@@ -480,17 +480,17 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-                    <th className="pl-4 pr-3 py-2.5 font-semibold">Job</th>
+                    <th className="py-2.5 pl-3 pr-1.5 font-semibold sm:pl-4 sm:pr-3">Job</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Terminal</th>
-                    <th className="px-3 py-2.5 font-semibold">Working Days</th>
+                    <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Working Days</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">On Duty</th>
-                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                    <th className="px-1.5 py-2.5 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
                       Weekly Overtime
                     </th>
-                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                    <th className="px-1.5 py-2.5 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
                       Paid Hours
                     </th>
-                    <th className="w-36 whitespace-nowrap px-4 py-2.5 text-right font-semibold">
+                    <th className="py-2.5 pl-1.5 pr-3 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
                       Longest Break
                     </th>
                   </tr>
@@ -520,44 +520,49 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                           isLastSelected ? 'bg-blue-50/70 dark:bg-blue-950/35' : ''
                         }`}
                       >
-                        <td className="pl-4 pr-3 py-3">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-mono text-sm font-bold text-slate-900 dark:text-white">
+                        <td className="min-w-0 py-2.5 pl-3 pr-1.5 sm:py-3 sm:pl-4 sm:pr-3">
+                          <div className="flex flex-wrap items-center gap-1 sm:gap-2">
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-slate-900 dark:text-white sm:gap-1.5 sm:text-sm">
                               <span>{item.job.symbol} {item.job.role}</span>
                               {item.isFlagman && (
                                 <Flag
-                                  className="h-3.5 w-3.5 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400"
+                                  className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-600 dark:text-amber-400 sm:h-3.5 sm:w-3.5"
                                   aria-label="Flagman"
                                 />
                               )}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300 sm:px-1.5 sm:text-[10px]">
                               {DIVISIONS[item.division].shortLabel}
                             </span>
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 sm:hidden">
-                            {item.job.terminal || '—'} ·{' '}
-                            <span
-                              className={
-                                !item.usesFlagFallback && !hasValidDutyTime(item.onDuty)
-                                  ? 'font-semibold text-red-600 dark:text-red-400'
-                                  : ''
-                              }
-                            >
-                              {formatTime(item.onDuty)}
-                            </span>
+                          <div className="mt-0.5 space-y-0.5 text-[11px] leading-tight text-slate-500 dark:text-slate-400 sm:hidden">
+                            <div>
+                              {item.job.terminal || '—'} ·{' '}
+                              <span
+                                className={
+                                  !item.usesFlagFallback && !hasValidDutyTime(item.onDuty)
+                                    ? 'font-semibold text-red-600 dark:text-red-400'
+                                    : ''
+                                }
+                              >
+                                {formatTime(item.onDuty)}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              {item.workingDaysLabel}
+                            </div>
                           </div>
                           {pendingInfo.isPending && (
                             <div
                               role="alert"
-                              className="mt-1 inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-400"
+                              className="mt-1 flex items-start gap-1 text-[10px] font-bold leading-tight text-amber-700 dark:text-amber-400 sm:items-center sm:text-[11px]"
                             >
-                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 sm:mt-0 sm:h-3.5 sm:w-3.5" />
                               <span>{pendingInfo.warningMessage}</span>
                             </div>
                           )}
                           {item.usesFlagFallback ? (
-                            <div className="mt-1 text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                            <div className="mt-1 text-[10px] font-bold text-amber-700 dark:text-amber-400 sm:text-[11px]">
                               Flag
                             </div>
                           ) : (
@@ -565,18 +570,18 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                               {item.hasIncompleteDutyTime && (
                                 <div
                                   role="alert"
-                                  className="mt-1 flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400"
+                                  className="mt-1 flex items-start gap-1 text-[10px] font-bold leading-tight text-red-600 dark:text-red-400 sm:items-center sm:text-[11px]"
                                 >
-                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 sm:mt-0 sm:h-3.5 sm:w-3.5" />
                                   <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
                                 </div>
                               )}
                               {item.hasExcessiveTotalHours && (
                                 <div
                                   role="alert"
-                                  className="mt-1 flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400"
+                                  className="mt-1 flex items-start gap-1 text-[10px] font-bold leading-tight text-red-600 dark:text-red-400 sm:items-center sm:text-[11px]"
                                 >
-                                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 sm:mt-0 sm:h-3.5 sm:w-3.5" />
                                   <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
                                 </div>
                               )}
@@ -586,7 +591,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                         <td className="hidden px-3 py-3 text-slate-700 dark:text-slate-300 sm:table-cell">
                           {item.job.terminal || '—'}
                         </td>
-                        <td className="px-3 py-3 font-mono text-xs text-slate-700 dark:text-slate-300">
+                        <td className="hidden px-3 py-3 font-mono text-xs text-slate-700 dark:text-slate-300 sm:table-cell">
                           {item.workingDaysLabel}
                         </td>
                         <td
@@ -598,9 +603,9 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                         >
                           {formatTime(item.onDuty)}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-1.5 py-2.5 text-right sm:px-4 sm:py-3">
                           <div
-                            className={`font-mono text-sm font-semibold tabular-nums ${
+                            className={`font-mono text-[11px] font-semibold tabular-nums sm:text-sm ${
                               item.usesFlagFallback
                                 ? 'text-amber-700 dark:text-amber-400'
                                 : hasPositiveOt
@@ -617,14 +622,14 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                                   : `${item.overtimeFormatted} OT`}
                           </div>
                           {item.overtimeDecimalFormatted && (
-                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                            <div className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400 sm:text-[11px]">
                               {item.overtimeDecimalFormatted}
                             </div>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-1.5 py-2.5 text-right sm:px-4 sm:py-3">
                           <div
-                            className={`font-mono text-sm font-semibold tabular-nums ${
+                            className={`font-mono text-[11px] font-semibold tabular-nums sm:text-sm ${
                               item.usesFlagFallback
                                 ? 'text-amber-700 dark:text-amber-400'
                                 : item.paidMinutes !== null
@@ -639,14 +644,14 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                                 : item.paidFormatted}
                           </div>
                           {item.paidDecimalFormatted && (
-                            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                            <div className="mt-0.5 font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400 sm:text-[11px]">
                               {item.paidDecimalFormatted}
                             </div>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <td className="py-2.5 pl-1.5 pr-3 text-right sm:whitespace-nowrap sm:px-4 sm:py-3">
                           <div
-                            className={`font-mono text-sm font-semibold tabular-nums ${
+                            className={`whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums sm:text-sm ${
                               item.longestBreakMinutes !== null
                                 ? 'text-slate-900 dark:text-white'
                                 : 'text-slate-400 dark:text-slate-500'
@@ -655,7 +660,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                             {item.longestBreakFormatted}
                           </div>
                           {item.longestBreakDaysLabel && (
-                            <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            <div className="mt-0.5 font-mono text-[10px] leading-tight text-slate-500 dark:text-slate-400 sm:text-[11px]">
                               {item.longestBreakDaysLabel}
                             </div>
                           )}

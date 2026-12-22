@@ -36,6 +36,8 @@ export interface AppHistoryState {
   gsRail: true;
   kind: 'guard' | 'screen';
   seq: number;
+  pos: number;
+  guarded: boolean;
   snapshot: AppUiSnapshot;
 }
 
@@ -116,23 +118,37 @@ export function closeTopmostOverlay(snapshot: AppUiSnapshot): AppUiSnapshot {
   return snapshot;
 }
 
-export function createGuardHistoryState(seq: number): AppHistoryState {
+export function getRootScreenPos(guarded: boolean): number {
+  return guarded ? 1 : 0;
+}
+
+export function getTabBasePos(tab: ActiveTab, guarded: boolean): number {
+  return getRootScreenPos(guarded) + (tab === DEFAULT_TAB ? 0 : 1);
+}
+
+export function createGuardHistoryState(seq: number, pos = 0): AppHistoryState {
   return {
     gsRail: true,
     kind: 'guard',
     seq,
+    pos: Math.max(0, Math.floor(pos)),
+    guarded: true,
     snapshot: { ...DEFAULT_UI_SNAPSHOT },
   };
 }
 
 export function createScreenHistoryState(
   snapshot: AppUiSnapshot,
-  seq: number
+  seq: number,
+  pos = 0,
+  guarded = false
 ): AppHistoryState {
   return {
     gsRail: true,
     kind: 'screen',
     seq,
+    pos: Math.max(0, Math.floor(pos)),
+    guarded,
     snapshot: sanitizeUiSnapshot(snapshot),
   };
 }
@@ -146,10 +162,17 @@ export function readAppHistoryState(raw: unknown): AppHistoryState | null {
     typeof candidate.seq === 'number' && Number.isFinite(candidate.seq)
       ? candidate.seq
       : 0;
+  const pos =
+    typeof candidate.pos === 'number' && Number.isFinite(candidate.pos) && candidate.pos >= 0
+      ? Math.floor(candidate.pos)
+      : 0;
+  const guarded = candidate.kind === 'guard' || candidate.guarded === true;
   return {
     gsRail: true,
     kind: candidate.kind,
     seq,
+    pos,
+    guarded,
     snapshot:
       candidate.kind === 'guard'
         ? { ...DEFAULT_UI_SNAPSHOT }
@@ -161,7 +184,8 @@ export function getCurrentBaseUrl(): string {
   if (typeof window === 'undefined') return './';
   const pathname = window.location.pathname || '/';
   const search = window.location.search || '';
-  return `${pathname}${search}`;
+  const hash = window.location.hash || '';
+  return `${pathname}${search}${hash}`;
 }
 
 export function isPageReload(): boolean {
@@ -197,4 +221,70 @@ export function isAppleStandalonePlatform(): boolean {
     (platform === 'macintel' && (nav.maxTouchPoints || 0) > 1);
   const isMac = /macintosh|mac os x/.test(ua) || platform.includes('mac');
   return isAppleTouch || isMac;
+}
+
+const HISTORY_BOOTED_KEY = 'gs_rail_history_booted_v1';
+const HISTORY_GUARDED_KEY = 'gs_rail_history_guarded_v1';
+
+export function hasPreAppBrowserHistory(existing: AppHistoryState | null): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const navApi = (
+      window as Window & {
+        navigation?: { currentEntry?: { index?: number } };
+      }
+    ).navigation;
+    const navIdx = navApi?.currentEntry?.index;
+    if (typeof navIdx === 'number' && Number.isFinite(navIdx)) {
+      const expectedLocalPos = existing ? existing.pos : 0;
+      if (navIdx > expectedLocalPos) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore Navigation API access errors
+  }
+
+  let alreadyBooted = false;
+  try {
+    alreadyBooted = sessionStorage.getItem(HISTORY_BOOTED_KEY) === '1';
+  } catch {
+    alreadyBooted = false;
+  }
+
+  if (!existing && !alreadyBooted && window.history.length > 1) {
+    return true;
+  }
+  return false;
+}
+
+export function shouldGuardRootHistory(existing: AppHistoryState | null): boolean {
+  if (typeof window === 'undefined') return false;
+  if (existing?.guarded) return true;
+  try {
+    if (sessionStorage.getItem(HISTORY_GUARDED_KEY) === '1') {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  if (isAppleStandalonePlatform()) {
+    return true;
+  }
+  if (detectStandalone() && hasPreAppBrowserHistory(existing)) {
+    return true;
+  }
+  return false;
+}
+
+export function markHistoryBooted(guarded: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(HISTORY_BOOTED_KEY, '1');
+    if (guarded) {
+      sessionStorage.setItem(HISTORY_GUARDED_KEY, '1');
+    }
+  } catch {
+    // ignore
+  }
 }

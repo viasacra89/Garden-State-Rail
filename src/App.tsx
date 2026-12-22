@@ -34,18 +34,24 @@ import { useTimetableStore } from './hooks/useTimetableStore';
 import {
   ActiveTab,
   AppUiSnapshot,
+  createGuardHistoryState,
   createScreenHistoryState,
   DEFAULT_TAB,
   DEFAULT_UI_SNAPSHOT,
   getCurrentBaseUrl,
+  getRootScreenPos,
+  getTabBasePos,
   hasOpenOverlay,
   isPageReload,
   isSameAppSnapshot,
   isValidTab,
+  markHistoryBooted,
   readAppHistoryState,
+  shouldGuardRootHistory,
   SHOW_STATION_CODES_TAB,
   TAB_LABELS,
 } from './utils/appNavigation';
+import { detectStandalone } from './hooks/usePWAInstall';
 import { ALL_DAYS, CrewJob, DayCode, DivisionId } from './types/schedule';
 import { formatDaysLabel, isCrewJobFlagman } from './utils/crewboardParser';
 import {
@@ -244,33 +250,89 @@ export default function App() {
   };
 
   const historySeqRef = useRef(1);
-  const tabDepthRef = useRef(initialTabState.activeTab === DEFAULT_TAB ? 0 : 1);
-  const overlayDepthRef = useRef(0);
-  const expectedInternalPopRef = useRef(0);
-  const pendingPostPopReplaceRef = useRef<AppUiSnapshot | null>(null);
+  const guardedRef = useRef(false);
+  const rootPosRef = useRef(0);
+  const currentPosRef = useRef(initialTabState.activeTab === DEFAULT_TAB ? 0 : 1);
+  const pendingGoRef = useRef<{
+    targetPos: number;
+    replaceAfterPop: AppUiSnapshot | null;
+    pushAfterPop: AppUiSnapshot | null;
+    timerId: number | null;
+  } | null>(null);
 
-  const pushUiSnapshot = useCallback((nextSnapshot: AppUiSnapshot) => {
-    if (isSameAppSnapshot(nextSnapshot, uiSnapshotRef.current)) return;
-    uiSnapshotRef.current = nextSnapshot;
-    if (typeof window === 'undefined' || !window.history) return;
-    const seq = historySeqRef.current++;
-    try {
-      window.history.pushState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
-    } catch {
-      // ignore History API restrictions in sandboxed / private WebViews
+  const clearPendingGo = useCallback(() => {
+    const pending = pendingGoRef.current;
+    if (pending?.timerId !== null && pending?.timerId !== undefined) {
+      window.clearTimeout(pending.timerId);
     }
+    pendingGoRef.current = null;
   }, []);
 
-  const replaceUiSnapshot = useCallback((nextSnapshot: AppUiSnapshot) => {
-    uiSnapshotRef.current = nextSnapshot;
-    if (typeof window === 'undefined' || !window.history) return;
-    const seq = historySeqRef.current++;
-    try {
-      window.history.replaceState(createScreenHistoryState(nextSnapshot, seq), '', getCurrentBaseUrl());
-    } catch {
-      // ignore History API restrictions in sandboxed / private WebViews
+  const getLiveHistoryPos = useCallback((): number => {
+    if (typeof window !== 'undefined' && window.history) {
+      const state = readAppHistoryState(window.history.state);
+      if (state && state.kind === 'screen') {
+        return state.pos;
+      }
+      if (state && state.kind === 'guard') {
+        return state.pos;
+      }
     }
+    return currentPosRef.current;
   }, []);
+
+  const pushUiSnapshot = useCallback(
+    (nextSnapshot: AppUiSnapshot) => {
+      if (isSameAppSnapshot(nextSnapshot, uiSnapshotRef.current)) return;
+      uiSnapshotRef.current = nextSnapshot;
+      if (typeof window === 'undefined' || !window.history) return;
+      if (pendingGoRef.current) {
+        pendingGoRef.current.pushAfterPop = nextSnapshot;
+        return;
+      }
+      const nextPos = getLiveHistoryPos() + 1;
+      currentPosRef.current = nextPos;
+      const seq = historySeqRef.current++;
+      try {
+        window.history.pushState(
+          createScreenHistoryState(nextSnapshot, seq, nextPos, guardedRef.current),
+          '',
+          getCurrentBaseUrl()
+        );
+      } catch {
+        // ignore History API restrictions in sandboxed / private WebViews
+      }
+    },
+    [getLiveHistoryPos]
+  );
+
+  const replaceUiSnapshot = useCallback(
+    (nextSnapshot: AppUiSnapshot) => {
+      uiSnapshotRef.current = nextSnapshot;
+      if (typeof window === 'undefined' || !window.history) return;
+      if (pendingGoRef.current) {
+        if (pendingGoRef.current.pushAfterPop) {
+          pendingGoRef.current.pushAfterPop = nextSnapshot;
+        } else {
+          pendingGoRef.current.replaceAfterPop = nextSnapshot;
+        }
+        return;
+      }
+      const pos = Math.max(rootPosRef.current, getLiveHistoryPos());
+      currentPosRef.current = pos;
+      const seq = historySeqRef.current++;
+      try {
+        window.history.replaceState(
+          createScreenHistoryState(nextSnapshot, seq, pos, guardedRef.current),
+          '',
+          getCurrentBaseUrl()
+        );
+      } catch {
+        // ignore History API restrictions in sandboxed / private WebViews
+      }
+    },
+    [getLiveHistoryPos]
+  );
 
   const applySnapshotFromHistory = useCallback((nextSnapshot: AppUiSnapshot) => {
     scrollPositionsRef.current[activeTabRef.current] = getWindowScrollY();
@@ -284,23 +346,50 @@ export default function App() {
     setColorModalOpen(nextSnapshot.colorModalOpen);
   }, []);
 
+  const popToTargetPos = useCallback(
+    (targetPos: number, replaceAfterPop: AppUiSnapshot | null) => {
+      if (typeof window === 'undefined' || !window.history) return;
+      const livePos = pendingGoRef.current ? pendingGoRef.current.targetPos : getLiveHistoryPos();
+      const delta = livePos - targetPos;
+      if (delta <= 0) {
+        if (replaceAfterPop) {
+          replaceUiSnapshot(replaceAfterPop);
+        }
+        return;
+      }
+      if (typeof window.history.length === 'number' && delta >= window.history.length) {
+        replaceUiSnapshot(replaceAfterPop ?? uiSnapshotRef.current);
+        return;
+      }
+      clearPendingGo();
+      const timerId = window.setTimeout(() => {
+        pendingGoRef.current = null;
+      }, 250);
+      pendingGoRef.current = {
+        targetPos,
+        replaceAfterPop,
+        pushAfterPop: null,
+        timerId,
+      };
+      currentPosRef.current = targetPos;
+      try {
+        window.history.go(-delta);
+      } catch {
+        clearPendingGo();
+        currentPosRef.current = livePos;
+      }
+    },
+    [clearPendingGo, getLiveHistoryPos, replaceUiSnapshot]
+  );
+
   const popCurrentOverlays = useCallback(() => {
-    const pops = overlayDepthRef.current;
-    if (pops <= 0) return;
-    overlayDepthRef.current = 0;
-    if (typeof window === 'undefined' || !window.history) return;
-    expectedInternalPopRef.current += 1;
-    try {
-      window.history.go(-pops);
-    } catch {
-      expectedInternalPopRef.current = Math.max(0, expectedInternalPopRef.current - 1);
-    }
-  }, []);
+    const tabBasePos = getTabBasePos(uiSnapshotRef.current.tab, guardedRef.current);
+    popToTargetPos(tabBasePos, null);
+  }, [popToTargetPos]);
 
   const openSidebar = useCallback(() => {
     setSidebarOpen(true);
     if (!uiSnapshotRef.current.sidebarOpen) {
-      overlayDepthRef.current += 1;
       pushUiSnapshot({ ...uiSnapshotRef.current, sidebarOpen: true });
     }
   }, [pushUiSnapshot]);
@@ -317,53 +406,169 @@ export default function App() {
     if (typeof window === 'undefined' || !window.history) return;
 
     const existing = readAppHistoryState(window.history.state);
+    const isReload = isPageReload();
+    const initialSnapshot: AppUiSnapshot = { ...uiSnapshotRef.current };
+    const guarded = shouldGuardRootHistory(existing);
+    guardedRef.current = guarded;
+    const rootPos = getRootScreenPos(guarded);
+    rootPosRef.current = rootPos;
+    markHistoryBooted(guarded);
 
-    if (existing && existing.kind === 'screen' && isPageReload()) {
-      historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
-      uiSnapshotRef.current = existing.snapshot;
-      tabDepthRef.current = existing.snapshot.tab === DEFAULT_TAB ? 0 : 1;
-      overlayDepthRef.current = hasOpenOverlay(existing.snapshot) ? 1 : 0;
-      if (tabDepthRef.current === 1 && window.history.length <= 1) {
-        const rootSeq = historySeqRef.current++;
-        const currentSeq = historySeqRef.current++;
-        try {
-          window.history.replaceState(
-            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
-            '',
-            getCurrentBaseUrl()
-          );
-          window.history.pushState(
-            createScreenHistoryState(uiSnapshotRef.current, currentSeq),
-            '',
-            getCurrentBaseUrl()
-          );
-        } catch {
-          // ignore History API restrictions
-        }
+    const ensureGuardedChainFromZero = (targetSnapshot: AppUiSnapshot) => {
+      const guardSeq = historySeqRef.current++;
+      const rootSeq = historySeqRef.current++;
+      window.history.replaceState(createGuardHistoryState(guardSeq, 0), '', getCurrentBaseUrl());
+      window.history.pushState(
+        createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq, 1, true),
+        '',
+        getCurrentBaseUrl()
+      );
+      if (targetSnapshot.tab !== DEFAULT_TAB) {
+        const tabSeq = historySeqRef.current++;
+        window.history.pushState(
+          createScreenHistoryState(targetSnapshot, tabSeq, 2, true),
+          '',
+          getCurrentBaseUrl()
+        );
+        currentPosRef.current = 2;
+      } else {
+        currentPosRef.current = 1;
       }
-    } else {
-      if (existing) {
+    };
+
+    try {
+      if (existing && existing.kind === 'guard') {
         historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
-      }
-      tabDepthRef.current = uiSnapshotRef.current.tab === DEFAULT_TAB ? 0 : 1;
-      overlayDepthRef.current = 0;
-      try {
-        if (tabDepthRef.current === 1 && window.history.length <= 1) {
-          const rootSeq = historySeqRef.current++;
-          const currentSeq = historySeqRef.current++;
+        guardedRef.current = true;
+        rootPosRef.current = existing.pos + 1;
+        const nextPos = rootPosRef.current;
+        window.history.pushState(
+          createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, nextPos, true),
+          '',
+          getCurrentBaseUrl()
+        );
+        if (initialSnapshot.tab !== DEFAULT_TAB) {
+          window.history.pushState(
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, nextPos + 1, true),
+            '',
+            getCurrentBaseUrl()
+          );
+          currentPosRef.current = nextPos + 1;
+        } else {
+          currentPosRef.current = nextPos;
+        }
+      } else if (existing && existing.kind === 'screen' && isReload) {
+        historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
+        if (guarded && !existing.guarded && existing.pos === 0) {
+          ensureGuardedChainFromZero(initialSnapshot);
+        } else if (!guarded && existing.pos === 1 && initialSnapshot.tab !== DEFAULT_TAB && window.history.length <= 1) {
           window.history.replaceState(
-            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, rootSeq),
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false),
             '',
             getCurrentBaseUrl()
           );
           window.history.pushState(
-            createScreenHistoryState(uiSnapshotRef.current, currentSeq),
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false),
             '',
             getCurrentBaseUrl()
           );
+          currentPosRef.current = 1;
+        } else {
+          const restoredPos = Math.max(rootPos, existing.pos);
+          currentPosRef.current = restoredPos;
+          window.history.replaceState(
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, restoredPos, guarded),
+            '',
+            getCurrentBaseUrl()
+          );
+        }
+      } else {
+        if (existing) {
+          historySeqRef.current = Math.max(historySeqRef.current, existing.seq + 1);
+        }
+        if (guarded) {
+          ensureGuardedChainFromZero(initialSnapshot);
+        } else if (initialSnapshot.tab !== DEFAULT_TAB) {
+          window.history.replaceState(
+            createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, 0, false),
+            '',
+            getCurrentBaseUrl()
+          );
+          window.history.pushState(
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 1, false),
+            '',
+            getCurrentBaseUrl()
+          );
+          currentPosRef.current = 1;
         } else {
           window.history.replaceState(
-            createScreenHistoryState(uiSnapshotRef.current, historySeqRef.current++),
+            createScreenHistoryState(initialSnapshot, historySeqRef.current++, 0, false),
+            '',
+            getCurrentBaseUrl()
+          );
+          currentPosRef.current = 0;
+        }
+      }
+    } catch {
+      // ignore History API restrictions
+    }
+
+    const restoreScreenSafely = (targetSnap: AppUiSnapshot, asGuardTrap: boolean) => {
+      try {
+        if (asGuardTrap || guardedRef.current || detectStandalone()) {
+          guardedRef.current = true;
+          markHistoryBooted(true);
+          const guardPos = 0;
+          const rootScreenPos = 1;
+          rootPosRef.current = rootScreenPos;
+          const incomingState = readAppHistoryState(window.history.state);
+          if (incomingState && incomingState.kind === 'guard') {
+            rootPosRef.current = incomingState.pos + 1;
+            const pushedRootPos = incomingState.pos + 1;
+            window.history.pushState(
+              createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, pushedRootPos, true),
+              '',
+              getCurrentBaseUrl()
+            );
+            if (targetSnap.tab !== DEFAULT_TAB || hasOpenOverlay(targetSnap)) {
+              const targetPos = pushedRootPos + 1;
+              window.history.pushState(
+                createScreenHistoryState(targetSnap, historySeqRef.current++, targetPos, true),
+                '',
+                getCurrentBaseUrl()
+              );
+              currentPosRef.current = targetPos;
+            } else {
+              currentPosRef.current = pushedRootPos;
+            }
+          } else {
+            window.history.replaceState(
+              createGuardHistoryState(historySeqRef.current++, guardPos),
+              '',
+              getCurrentBaseUrl()
+            );
+            window.history.pushState(
+              createScreenHistoryState({ ...DEFAULT_UI_SNAPSHOT }, historySeqRef.current++, rootScreenPos, true),
+              '',
+              getCurrentBaseUrl()
+            );
+            if (targetSnap.tab !== DEFAULT_TAB || hasOpenOverlay(targetSnap)) {
+              const targetPos = rootScreenPos + 1;
+              window.history.pushState(
+                createScreenHistoryState(targetSnap, historySeqRef.current++, targetPos, true),
+                '',
+                getCurrentBaseUrl()
+              );
+              currentPosRef.current = targetPos;
+            } else {
+              currentPosRef.current = rootScreenPos;
+            }
+          }
+        } else {
+          rootPosRef.current = 0;
+          currentPosRef.current = 0;
+          window.history.replaceState(
+            createScreenHistoryState(targetSnap, historySeqRef.current++, 0, false),
             '',
             getCurrentBaseUrl()
           );
@@ -371,57 +576,108 @@ export default function App() {
       } catch {
         // ignore History API restrictions
       }
-    }
+      applySnapshotFromHistory(targetSnap);
+      if (!hasOpenOverlay(targetSnap) && document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
+    };
 
     const handlePopState = (event: PopStateEvent) => {
       const incoming = readAppHistoryState(event.state);
-
-      if (pendingPostPopReplaceRef.current) {
-        const replaceTarget = pendingPostPopReplaceRef.current;
-        pendingPostPopReplaceRef.current = null;
-        window.history.replaceState(
-          createScreenHistoryState(replaceTarget, historySeqRef.current++),
-          '',
-          getCurrentBaseUrl()
-        );
-        uiSnapshotRef.current = replaceTarget;
-        tabDepthRef.current = replaceTarget.tab === DEFAULT_TAB ? 0 : 1;
-        overlayDepthRef.current = 0;
-        return;
+      const pending = pendingGoRef.current;
+      if (pending) {
+        clearPendingGo();
       }
 
-      if (expectedInternalPopRef.current > 0) {
-        expectedInternalPopRef.current -= 1;
+      if (pending?.replaceAfterPop) {
+        const replaceTarget = pending.replaceAfterPop;
+        if (!incoming || incoming.kind === 'guard') {
+          restoreScreenSafely(replaceTarget, incoming?.kind === 'guard');
+        } else {
+          currentPosRef.current = incoming.pos;
+          try {
+            window.history.replaceState(
+              createScreenHistoryState(replaceTarget, historySeqRef.current++, incoming.pos, guardedRef.current),
+              '',
+              getCurrentBaseUrl()
+            );
+          } catch {
+            // ignore
+          }
+          applySnapshotFromHistory(replaceTarget);
+        }
+        if (pending.pushAfterPop) {
+          pushUiSnapshot(pending.pushAfterPop);
+        }
         return;
       }
 
       if (!incoming) {
-        // Reached browser/OS history root outside the app; allow natural back/exit.
+        if (guardedRef.current || detectStandalone()) {
+          restoreScreenSafely(pending?.pushAfterPop ?? { ...DEFAULT_UI_SNAPSHOT }, false);
+        }
         return;
       }
 
-      tabDepthRef.current = incoming.snapshot.tab === DEFAULT_TAB ? 0 : 1;
-      overlayDepthRef.current = hasOpenOverlay(incoming.snapshot)
-        ? Math.max(1, overlayDepthRef.current - 1)
-        : 0;
-      applySnapshotFromHistory(incoming.snapshot);
+      if (incoming.kind === 'guard') {
+        restoreScreenSafely(pending?.pushAfterPop ?? { ...DEFAULT_UI_SNAPSHOT }, true);
+        return;
+      }
+
+      if (incoming.guarded) {
+        guardedRef.current = true;
+        rootPosRef.current = 1;
+      }
+      currentPosRef.current = incoming.pos;
+
+      if (pending?.pushAfterPop) {
+        const nextSnap = pending.pushAfterPop;
+        const nextPos = incoming.pos + 1;
+        currentPosRef.current = nextPos;
+        try {
+          window.history.pushState(
+            createScreenHistoryState(nextSnap, historySeqRef.current++, nextPos, guardedRef.current),
+            '',
+            getCurrentBaseUrl()
+          );
+        } catch {
+          // ignore
+        }
+        applySnapshotFromHistory(nextSnap);
+        return;
+      }
+
+      if (!isSameAppSnapshot(incoming.snapshot, uiSnapshotRef.current)) {
+        applySnapshotFromHistory(incoming.snapshot);
+      } else {
+        uiSnapshotRef.current = incoming.snapshot;
+      }
+      if (!hasOpenOverlay(incoming.snapshot) && document.body.style.overflow === 'hidden') {
+        document.body.style.overflow = '';
+      }
     };
 
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
       const rootEl = document.getElementById('root');
       if (!rootEl || rootEl.childElementCount === 0) {
         window.location.reload();
         return;
       }
+      if (!event.persisted) return;
       const state = readAppHistoryState(window.history.state);
       if (state && state.kind === 'screen') {
-        tabDepthRef.current = state.snapshot.tab === DEFAULT_TAB ? 0 : 1;
-        overlayDepthRef.current = hasOpenOverlay(state.snapshot) ? 1 : 0;
+        if (state.guarded) {
+          guardedRef.current = true;
+          rootPosRef.current = 1;
+        }
+        currentPosRef.current = state.pos;
         applySnapshotFromHistory(state.snapshot);
+      } else if (state && state.kind === 'guard') {
+        restoreScreenSafely({ ...DEFAULT_UI_SNAPSHOT }, true);
+      } else if (guardedRef.current || detectStandalone()) {
+        restoreScreenSafely({ ...DEFAULT_UI_SNAPSHOT }, false);
       } else {
-        tabDepthRef.current = 0;
-        overlayDepthRef.current = 0;
+        currentPosRef.current = 0;
         applySnapshotFromHistory({ ...DEFAULT_UI_SNAPSHOT });
       }
       if (!hasOpenOverlay(uiSnapshotRef.current) && document.body.style.overflow === 'hidden') {
@@ -433,10 +689,11 @@ export default function App() {
     window.addEventListener('pageshow', handlePageShow);
 
     return () => {
+      clearPendingGo();
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [applySnapshotFromHistory]);
+  }, [applySnapshotFromHistory, clearPendingGo, pushUiSnapshot]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -747,50 +1004,28 @@ export default function App() {
         return;
       }
 
-      const prevTabDepth = tabDepthRef.current;
-      const prevOverlayDepth = overlayDepthRef.current;
+      const livePos = pendingGoRef.current ? pendingGoRef.current.targetPos : getLiveHistoryPos();
+      const rootPos = rootPosRef.current;
 
       if (nextTab === DEFAULT_TAB) {
-        const popsNeeded = prevTabDepth + prevOverlayDepth;
-        tabDepthRef.current = 0;
-        overlayDepthRef.current = 0;
-        pendingPostPopReplaceRef.current = null;
         uiSnapshotRef.current = nextSnapshot;
-        if (popsNeeded > 0 && typeof window !== 'undefined' && window.history) {
-          expectedInternalPopRef.current += 1;
-          window.history.go(-popsNeeded);
+        if (livePos > rootPos) {
+          popToTargetPos(rootPos, null);
         }
         return;
       }
 
-      // Switching to a non-Jobs tab: ensure stack is [Jobs, nextTab] at depth 1
-      if (prevTabDepth === 0) {
-        tabDepthRef.current = 1;
-        overlayDepthRef.current = 0;
-        if (prevOverlayDepth === 0) {
-          pushUiSnapshot(nextSnapshot);
-        } else if (prevOverlayDepth === 1) {
-          replaceUiSnapshot(nextSnapshot);
-        } else if (typeof window !== 'undefined' && window.history) {
-          uiSnapshotRef.current = nextSnapshot;
-          pendingPostPopReplaceRef.current = nextSnapshot;
-          window.history.go(-(prevOverlayDepth - 1));
-        }
-        return;
-      }
-
-      // Switching between two non-Jobs tabs
-      tabDepthRef.current = 1;
-      overlayDepthRef.current = 0;
-      if (prevOverlayDepth === 0) {
+      const targetTabPos = rootPos + 1;
+      if (livePos < targetTabPos) {
+        pushUiSnapshot(nextSnapshot);
+      } else if (livePos === targetTabPos) {
         replaceUiSnapshot(nextSnapshot);
-      } else if (typeof window !== 'undefined' && window.history) {
+      } else {
         uiSnapshotRef.current = nextSnapshot;
-        pendingPostPopReplaceRef.current = nextSnapshot;
-        window.history.go(-prevOverlayDepth);
+        popToTargetPos(targetTabPos, nextSnapshot);
       }
     },
-    [pushUiSnapshot, replaceUiSnapshot]
+    [getLiveHistoryPos, popToTargetPos, pushUiSnapshot, replaceUiSnapshot]
   );
 
   const handleOpenImport = useCallback(() => {
@@ -801,7 +1036,6 @@ export default function App() {
     (job: CrewJob) => {
       setDetailJobId(job.id);
       if (uiSnapshotRef.current.detailJobId !== job.id) {
-        overlayDepthRef.current += 1;
         pushUiSnapshot({ ...uiSnapshotRef.current, detailJobId: job.id });
       }
     },
@@ -830,7 +1064,6 @@ export default function App() {
     if (prevSnapshot.sidebarOpen) {
       replaceUiSnapshot(nextSnapshot);
     } else if (!prevSnapshot.changelogOpen) {
-      overlayDepthRef.current += 1;
       pushUiSnapshot(nextSnapshot);
     }
   }, [pushUiSnapshot, replaceUiSnapshot]);
@@ -847,7 +1080,6 @@ export default function App() {
     (nextOpen: boolean) => {
       setColorModalOpen(nextOpen);
       if (nextOpen && !uiSnapshotRef.current.colorModalOpen) {
-        overlayDepthRef.current += 1;
         pushUiSnapshot({ ...uiSnapshotRef.current, colorModalOpen: true });
       } else if (!nextOpen && uiSnapshotRef.current.colorModalOpen) {
         uiSnapshotRef.current = { ...uiSnapshotRef.current, colorModalOpen: false };
