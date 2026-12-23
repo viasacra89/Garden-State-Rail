@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -25,6 +28,7 @@ import {
   OVERTIME_PAGE_SIZE,
   OvertimeRoleFilter,
   OvertimeScheduleMode,
+  OvertimeSortBy,
   OvertimeViewState,
   sortJobWeeklyOvertimeRows,
 } from '../utils/overtimeCalculator';
@@ -83,6 +87,8 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
     roleFilter,
     scheduleMode,
     weekStartIso,
+    sortBy = 'overtime',
+    sortDirection = 'desc',
     page,
     lastSelectedJobId,
   } = currentState;
@@ -133,6 +139,26 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
       page: typeof updater === 'function' ? updater(prev.page) : updater,
     }));
 
+  const handleToggleSort = (nextSortBy: OvertimeSortBy) =>
+    updateState((prev) => {
+      const currentSortBy = prev.sortBy ?? 'overtime';
+      const currentDir = prev.sortDirection ?? 'desc';
+      if (currentSortBy === nextSortBy) {
+        return {
+          ...prev,
+          sortBy: nextSortBy,
+          sortDirection: currentDir === 'desc' ? 'asc' : 'desc',
+          page: 1,
+        };
+      }
+      return {
+        ...prev,
+        sortBy: nextSortBy,
+        sortDirection: 'desc',
+        page: 1,
+      };
+    });
+
   const computedRows = useMemo(
     () =>
       precomputedRows ??
@@ -158,8 +184,8 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
   );
 
   const sortedRows = useMemo(
-    () => sortJobWeeklyOvertimeRows(computedRows, 'desc'),
-    [computedRows]
+    () => sortJobWeeklyOvertimeRows(computedRows, sortDirection, sortBy),
+    [computedRows, sortDirection, sortBy]
   );
 
   const terminalOptions = useMemo(() => {
@@ -291,7 +317,13 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {filteredRows.length > 0
-                ? `Showing ${rangeStart}–${rangeEnd} of ${filteredRows.length} ${filteredRows.length === 1 ? 'job' : 'jobs'} (25 per page)`
+                ? `Showing ${rangeStart}–${rangeEnd} of ${filteredRows.length} ${filteredRows.length === 1 ? 'job' : 'jobs'} (25 per page)${
+                    sortBy === 'longestBreak'
+                      ? ` · Sorted by Longest Break (${sortDirection === 'desc' ? 'Longest → Shortest' : 'Shortest → Longest'})`
+                      : sortDirection === 'asc'
+                        ? ' · Sorted by Weekly Overtime (Lowest → Highest)'
+                        : ''
+                  }`
                 : 'Time over 8h per day (plus full worked hours on holidays) summed across the selected week'}
             </p>
           </div>
@@ -484,14 +516,80 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Terminal</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">Working Days</th>
                     <th className="hidden px-3 py-2.5 font-semibold sm:table-cell">On Duty</th>
-                    <th className="px-1.5 py-2.5 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
-                      Weekly Overtime
+                    <th
+                      aria-sort={
+                        sortBy === 'overtime'
+                          ? sortDirection === 'desc'
+                            ? 'descending'
+                            : 'ascending'
+                          : 'none'
+                      }
+                      className="px-1.5 py-2.5 text-right text-[11px] font-semibold leading-tight sm:w-40 sm:whitespace-nowrap sm:px-4 sm:text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('overtime')}
+                        className={`ml-auto inline-flex items-center justify-end gap-0.5 text-right transition-colors sm:gap-1 ${
+                          sortBy === 'overtime'
+                            ? 'text-blue-700 dark:text-blue-400'
+                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                        }`}
+                        title={
+                          sortBy === 'overtime'
+                            ? `Sorted by Weekly Overtime (${sortDirection === 'desc' ? 'Highest first' : 'Lowest first'}). Click to reverse.`
+                            : 'Sort by Weekly Overtime'
+                        }
+                      >
+                        <span>Weekly Overtime</span>
+                        {sortBy === 'overtime' ? (
+                          sortDirection === 'desc' ? (
+                            <ArrowDown className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ArrowUp className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 shrink-0 opacity-50 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
                     </th>
                     <th className="px-1.5 py-2.5 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
                       Paid Hours
                     </th>
-                    <th className="py-2.5 pl-1.5 pr-3 text-right text-[11px] font-semibold leading-tight sm:w-36 sm:whitespace-nowrap sm:px-4 sm:text-xs">
-                      Longest Break
+                    <th
+                      aria-sort={
+                        sortBy === 'longestBreak'
+                          ? sortDirection === 'desc'
+                            ? 'descending'
+                            : 'ascending'
+                          : 'none'
+                      }
+                      className="py-2.5 pl-1.5 pr-3 text-right text-[11px] font-semibold leading-tight sm:w-40 sm:whitespace-nowrap sm:px-4 sm:text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort('longestBreak')}
+                        className={`ml-auto inline-flex items-center justify-end gap-0.5 text-right transition-colors sm:gap-1 ${
+                          sortBy === 'longestBreak'
+                            ? 'text-blue-700 dark:text-blue-400'
+                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                        }`}
+                        title={
+                          sortBy === 'longestBreak'
+                            ? `Sorted by Longest Break (${sortDirection === 'desc' ? 'Longest first' : 'Shortest first'}). Click to reverse.`
+                            : 'Sort by Longest Break'
+                        }
+                      >
+                        <span>Longest Break</span>
+                        {sortBy === 'longestBreak' ? (
+                          sortDirection === 'desc' ? (
+                            <ArrowDown className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ArrowUp className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 shrink-0 opacity-50 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
                     </th>
                   </tr>
                 </thead>

@@ -61,6 +61,8 @@ export interface JobWeeklyOvertimeRow {
 
 export type OvertimeScheduleMode = 'normal' | 'holiday';
 export type OvertimeRoleFilter = '' | 'TC' | 'AC' | 'CO';
+export type OvertimeSortBy = 'overtime' | 'longestBreak';
+export type OvertimeSortDirection = 'desc' | 'asc';
 
 export interface OvertimeHolidayWeekOption {
   weekStartIso: string;
@@ -74,6 +76,8 @@ export interface OvertimeViewState {
   roleFilter: OvertimeRoleFilter;
   scheduleMode: OvertimeScheduleMode;
   weekStartIso: string | null;
+  sortBy: OvertimeSortBy;
+  sortDirection: OvertimeSortDirection;
   page: number;
   lastSelectedJobId: string | null;
 }
@@ -84,6 +88,8 @@ export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   roleFilter: '',
   scheduleMode: 'normal',
   weekStartIso: null,
+  sortBy: 'overtime',
+  sortDirection: 'desc',
   page: 1,
   lastSelectedJobId: null,
 };
@@ -463,9 +469,39 @@ const JOB_COLLATOR = new Intl.Collator(undefined, {
 
 export function sortJobWeeklyOvertimeRows(
   rows: JobWeeklyOvertimeRow[],
-  direction: 'desc' | 'asc' = 'desc'
+  direction: OvertimeSortDirection = 'desc',
+  sortBy: OvertimeSortBy = 'overtime'
 ): JobWeeklyOvertimeRow[] {
   return [...rows].sort((a, b) => {
+    if (sortBy === 'longestBreak') {
+      const aBreakKnown = a.longestBreakMinutes !== null;
+      const bBreakKnown = b.longestBreakMinutes !== null;
+      if (aBreakKnown !== bBreakKnown) return aBreakKnown ? -1 : 1;
+
+      if (aBreakKnown && bBreakKnown && a.longestBreakMinutes !== b.longestBreakMinutes) {
+        return direction === 'desc'
+          ? (b.longestBreakMinutes as number) - (a.longestBreakMinutes as number)
+          : (a.longestBreakMinutes as number) - (b.longestBreakMinutes as number);
+      }
+
+      const aOtKnown = a.overtimeMinutes !== null;
+      const bOtKnown = b.overtimeMinutes !== null;
+      if (aOtKnown !== bOtKnown) return aOtKnown ? -1 : 1;
+      if (aOtKnown && bOtKnown && a.overtimeMinutes !== b.overtimeMinutes) {
+        return (b.overtimeMinutes as number) - (a.overtimeMinutes as number);
+      }
+
+      const aTotal = a.totalWorkedMinutes ?? -1;
+      const bTotal = b.totalWorkedMinutes ?? -1;
+      if (aTotal !== bTotal) {
+        return bTotal - aTotal;
+      }
+
+      const symCmp = JOB_COLLATOR.compare(a.job.symbol, b.job.symbol);
+      if (symCmp !== 0) return symCmp;
+      return JOB_COLLATOR.compare(a.job.role, b.job.role);
+    }
+
     const aKnown = a.overtimeMinutes !== null;
     const bKnown = b.overtimeMinutes !== null;
     if (aKnown !== bKnown) return aKnown ? -1 : 1;

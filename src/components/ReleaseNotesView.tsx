@@ -9,6 +9,12 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.5',
+    changes: [
+      'Added interactive sorting for Longest Break and Weekly Overtime columns in the Overtime panel, allowing jobs to be ranked from longest to shortest break (or reversed) and switched back to Weekly Overtime.',
+    ],
+  },
+  {
     version: '1.2.4',
     changes: [
       'Flagged jobs with Total Hours exceeding 16 hours as an error in the Crew Board or Bulletin across Jobs, Overtime, and Job Details.',
@@ -192,7 +198,7 @@ export const ReleaseNotesView: React.FC<ReleaseNotesViewProps> = React.memo(({ e
           </h2>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
             <li>some station codes are still messed up</li>
-            <li>figuring our DHSS and DHNY</li>
+            <li>figuring out DHSS and DHNY</li>
           </ul>
         </section>
 
