@@ -9,6 +9,14 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.4',
+    changes: [
+      'Flagged jobs with Total Hours exceeding 16 hours as an error in the Crew Board or Bulletin across Jobs, Overtime, and Job Details.',
+      'Cleaned up the mobile Overtime panel columns so all information fits cleanly on screen without horizontal scrolling.',
+      'Fixed installed mobile app back-button navigation so pressing Back from Jobs or other tabs no longer causes a blank white screen.',
+    ],
+  },
+  {
     version: '1.2.1',
     changes: [
       'Updated the Overtime panel by replacing the Highest/Lowest OT toggle with a Role filter pulldown (TC, AC, CO), streamlining search to job and terminal, removing the # column, renaming Paid Hours (Normalized) to Paid Hours, and adding a Longest Break column showing the duration and days it occurs.',
