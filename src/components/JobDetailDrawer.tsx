@@ -5,10 +5,12 @@ import { OffDutyLookupFn, ResolvedTrainLookup } from '../hooks/useTimetableStore
 import {
   calculateDurationMinutes,
   calculateTotalHours,
+  CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE,
   CREW_BOARD_HOURS_ERROR_MESSAGE,
   CREW_BOARD_HOURS_ERROR_SHORT_LABEL,
   formatHosType,
   getPendingEffectiveDateInfo,
+  hasFewerThanFiveWorkingDaysError,
   hasValidDutyTime,
   INCOMPLETE_CREW_BOARD_MESSAGE,
   isNonTrainDirectiveToken,
@@ -180,6 +182,9 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
   const hasIncompleteHoliday = !useFlagFallback && holidayRows.some((item) => item.isIncomplete);
   const hasExcessiveHoliday =
     !useFlagFallback && holidayRows.some((item) => item.isExcessiveHours);
+  const hasFewerThanFiveWorkingDays =
+    hasFewerThanFiveWorkingDaysError(job, { usesFlagFallback: useFlagFallback }) &&
+    !(job.regularSchedules.length === 0 && job.holidaySchedules.length === 0);
   const pendingEffectiveInfo = getPendingEffectiveDateInfo(job);
 
   return (
@@ -268,31 +273,37 @@ export const JobDetailDrawer: React.FC<JobDetailDrawerProps> = React.memo(({
             <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
               Regular Weekly Schedule
             </h3>
-            {useFlagFallback ? (
+            {useFlagFallback && (
               <div className="mt-2 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
                 <span>Flag</span>
               </div>
-            ) : (
-              <>
-                {hasIncompleteRegular && (
-                  <div
-                    role="alert"
-                    className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                  >
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                    <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-                  </div>
-                )}
-                {hasExcessiveRegular && (
-                  <div
-                    role="alert"
-                    className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                  >
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                    <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
-                  </div>
-                )}
-              </>
+            )}
+            {!useFlagFallback && hasIncompleteRegular && (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+              </div>
+            )}
+            {!useFlagFallback && hasExcessiveRegular && (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+              </div>
+            )}
+            {hasFewerThanFiveWorkingDays && (
+              <div
+                role="alert"
+                className="mt-2 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                <span>{CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE}</span>
+              </div>
             )}
             <div className="mt-2 overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
               <table className="w-full border-collapse text-left text-xs">

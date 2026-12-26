@@ -196,6 +196,54 @@ export const CREW_BOARD_HOURS_ERROR_MESSAGE =
 
 export const CREW_BOARD_HOURS_ERROR_SHORT_LABEL = 'Crew Board / Bulletin Error';
 
+export const MIN_REGULAR_WORKING_DAYS = 5;
+
+export const CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE =
+  'ERROR IN THE CREW BOARD OR BULLETIN (FEWER THAN 5 WORKING DAYS)';
+
+export function isExtraCrewJob(job?: Pick<CrewJob, 'category' | 'terminal'> | null): boolean {
+  if (!job) return false;
+  if (job.category === 'EXTRA') return true;
+  const terminalUpper = (job.terminal || '').trim().toUpperCase();
+  return (
+    terminalUpper === 'EXTRA ASSIGNMENTS' ||
+    terminalUpper === 'EXTRA YARD' ||
+    terminalUpper === 'EXTRA YARD ASSIGNMENTS'
+  );
+}
+
+export function getEffectiveWorkingDays(job?: Pick<CrewJob, 'regularSchedules' | 'reliefDays'> | null): DayCode[] {
+  if (!job) return [];
+  const reliefSet = new Set(job.reliefDays ?? []);
+  const workedSet = new Set<DayCode>();
+  for (const rule of job.regularSchedules ?? []) {
+    for (const day of rule.days) {
+      if (!reliefSet.has(day)) {
+        workedSet.add(day);
+      }
+    }
+  }
+  if (workedSet.size > 0) {
+    return ALL_DAYS.filter((d) => workedSet.has(d));
+  }
+  if (job.reliefDays && job.reliefDays.length > 0 && job.reliefDays.length < ALL_DAYS.length) {
+    return ALL_DAYS.filter((d) => !reliefSet.has(d));
+  }
+  return [];
+}
+
+export function hasFewerThanFiveWorkingDaysError(
+  job?: Pick<CrewJob, 'category' | 'terminal' | 'regularSchedules' | 'reliefDays'> | null,
+  options?: { usesFlagFallback?: boolean }
+): boolean {
+  if (!job || isExtraCrewJob(job)) return false;
+  const effectiveDays = getEffectiveWorkingDays(job);
+  if (options?.usesFlagFallback) {
+    return effectiveDays.length > 0 && effectiveDays.length < MIN_REGULAR_WORKING_DAYS;
+  }
+  return effectiveDays.length < MIN_REGULAR_WORKING_DAYS;
+}
+
 export function isTotalHoursExceedingLimit(totalMinutes: number | null | undefined): boolean {
   return (
     typeof totalMinutes === 'number' &&

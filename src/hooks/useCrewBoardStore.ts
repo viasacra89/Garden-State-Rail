@@ -59,7 +59,7 @@ import { extractUploadedCrewBoardFile } from '../utils/uploadedFileExtractor';
 
 export const MAX_CREWBOARD_FILES_PER_DIVISION = 1;
 export const MAX_INACTIVE_CREWBOARDS_PER_DIVISION = 20;
-export const MAX_BULLETINS = 10;
+export const MAX_BULLETINS = 20;
 export const MAX_INACTIVE_BULLETINS = 20;
 
 export interface CrewBoardSourceState {
@@ -773,7 +773,7 @@ export function applyBulletinMerge(
 }
 
 /**
- * Removes any Bulletins whose date is no longer in effect and enforces MAX_BULLETINS (10).
+ * Removes any Bulletins whose date is no longer in effect and enforces MAX_BULLETINS (20).
  */
 export function pruneExpiredBulletins(
   bulletins: CrewBulletinEntry[],

@@ -27,6 +27,7 @@ import {
   calculatePaidHoursMinutes,
   calculateTotalHours,
   calculateWeeklyOvertimeMinutes,
+  CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE,
   CREW_BOARD_HOURS_ERROR_MESSAGE,
   CREW_BOARD_HOURS_ERROR_SHORT_LABEL,
   formatDecimalHours,
@@ -38,6 +39,7 @@ import {
   getPendingEffectiveDateInfo,
   getUpcomingHolidays,
   getWeekDates,
+  hasFewerThanFiveWorkingDaysError,
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
   INCOMPLETE_CREW_BOARD_MESSAGE,
@@ -1607,6 +1609,12 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
     !useActiveFlagFallback && holidayScheduleRows.some((item) => item.isIncomplete);
   const hasExcessiveHolidayRow =
     !useActiveFlagFallback && holidayScheduleRows.some((item) => item.isExcessiveHours);
+  const hasActiveJobFewerThanFiveDays =
+    hasFewerThanFiveWorkingDaysError(activeJob, { usesFlagFallback: useActiveFlagFallback }) &&
+    !(activeJob.regularSchedules.length === 0 && activeJob.holidaySchedules.length === 0);
+  const hasMyJobFewerThanFiveDays =
+    hasFewerThanFiveWorkingDaysError(myJob, { usesFlagFallback: useMyJobFlagFallback }) &&
+    !(myJob.regularSchedules.length === 0 && myJob.holidaySchedules.length === 0);
 
   const todayPendingInfo = getPendingEffectiveDateInfo(activeJob, selectedDate);
   let weekPendingInfo = getPendingEffectiveDateInfo(null);
@@ -1969,31 +1977,37 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         </div>
 
-        {useActiveFlagFallback ? (
+        {useActiveFlagFallback && (
           <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
             <span>Flag</span>
           </div>
-        ) : (
-          <>
-            {showTodayIncompleteError && (
-              <div
-                role="alert"
-                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-              </div>
-            )}
-            {isTodayExcessiveHours && (
-              <div
-                role="alert"
-                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
-              </div>
-            )}
-          </>
+        )}
+        {!useActiveFlagFallback && showTodayIncompleteError && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+          </div>
+        )}
+        {!useActiveFlagFallback && isTodayExcessiveHours && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+          </div>
+        )}
+        {hasActiveJobFewerThanFiveDays && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-3 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE}</span>
+          </div>
         )}
 
         {/* Assignment Breakdown Section */}
@@ -2302,31 +2316,37 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
           </div>
         )}
 
-        {useMyJobFlagFallback ? (
+        {useMyJobFlagFallback && (
           <div className="flex items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
             <span>Flag</span>
           </div>
-        ) : (
-          <>
-            {hasIncompleteWeekRow && (
-              <div
-                role="alert"
-                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-              </div>
-            )}
-            {hasExcessiveWeekRow && (
-              <div
-                role="alert"
-                className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-              >
-                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
-              </div>
-            )}
-          </>
+        )}
+        {!useMyJobFlagFallback && hasIncompleteWeekRow && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+          </div>
+        )}
+        {!useMyJobFlagFallback && hasExcessiveWeekRow && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+          </div>
+        )}
+        {hasMyJobFewerThanFiveDays && (
+          <div
+            role="alert"
+            className="flex items-center gap-2.5 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+            <span>{CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE}</span>
+          </div>
         )}
 
         <div className="overflow-x-auto">
@@ -2470,25 +2490,22 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                     {todayPendingInfo.shortLabel}
                   </span>
                 )}
-                {useActiveFlagFallback ? (
+                {useActiveFlagFallback && (
                   <span className="inline-flex items-center text-[11px] font-bold text-amber-700 dark:text-amber-400">
                     Flag
                   </span>
-                ) : (
-                  <>
-                    {hasIncompleteRegularRow && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        Incomplete
-                      </span>
-                    )}
-                    {hasExcessiveRegularRow && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        {CREW_BOARD_HOURS_ERROR_SHORT_LABEL}
-                      </span>
-                    )}
-                  </>
+                )}
+                {!useActiveFlagFallback && hasIncompleteRegularRow && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    Incomplete
+                  </span>
+                )}
+                {(hasExcessiveRegularRow || hasActiveJobFewerThanFiveDays) && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    {CREW_BOARD_HOURS_ERROR_SHORT_LABEL}
+                  </span>
                 )}
               </div>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -2513,31 +2530,37 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
                   <span>{todayPendingInfo.warningMessage}</span>
                 </div>
               )}
-              {useActiveFlagFallback ? (
+              {useActiveFlagFallback && (
                 <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-6 py-2.5 text-xs font-bold tracking-wide text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300">
                   <span>Flag</span>
                 </div>
-              ) : (
-                <>
-                  {hasIncompleteRegularRow && (
-                    <div
-                      role="alert"
-                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                    >
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                      <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
-                    </div>
-                  )}
-                  {hasExcessiveRegularRow && (
-                    <div
-                      role="alert"
-                      className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
-                    >
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-                      <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
-                    </div>
-                  )}
-                </>
+              )}
+              {!useActiveFlagFallback && hasIncompleteRegularRow && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{INCOMPLETE_CREW_BOARD_MESSAGE}</span>
+                </div>
+              )}
+              {!useActiveFlagFallback && hasExcessiveRegularRow && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{CREW_BOARD_HOURS_ERROR_MESSAGE}</span>
+                </div>
+              )}
+              {hasActiveJobFewerThanFiveDays && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-6 py-2.5 text-xs font-bold tracking-wide text-red-700 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+                  <span>{CREW_BOARD_FEWER_THAN_FIVE_DAYS_ERROR_MESSAGE}</span>
+                </div>
               )}
               {regularScheduleRows.length === 0 ? (
                 <div className="px-6 py-8 text-center text-xs text-slate-500 dark:text-slate-400">

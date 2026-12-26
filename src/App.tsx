@@ -57,7 +57,6 @@ import { formatDaysLabel, isCrewJobFlagman } from './utils/crewboardParser';
 import {
   computeJobWeeklyOvertimeRows,
   DEFAULT_OVERTIME_VIEW_STATE,
-  getHolidayWeekOptions,
   jobHasAnyWorkingDutyTime,
   OvertimeViewState,
 } from './utils/overtimeCalculator';
@@ -1060,53 +1059,22 @@ export default function App() {
     store.pooledJobs.length > 0 &&
     !timetable.isLoading;
 
-  const overtimeHolidayWeekOptions = useMemo(
-    () => getHolidayWeekOptions(store.todayIso),
-    [store.todayIso]
-  );
-
-  const overtimeCurrentWeekStartIso = useMemo(
-    () => getWeekDates(store.todayIso)[0],
-    [store.todayIso]
-  );
-
-  const overtimeTargetDate = useMemo(() => {
-    if (overtimeViewState.scheduleMode === 'normal') {
-      return store.todayIso;
-    }
-    const matched =
-      overtimeHolidayWeekOptions.find(
-        (opt) => opt.weekStartIso === overtimeViewState.weekStartIso
-      ) ?? overtimeHolidayWeekOptions[0];
-    if (!matched) return store.todayIso;
-    return matched.weekStartIso === overtimeCurrentWeekStartIso
-      ? store.todayIso
-      : matched.weekStartIso;
-  }, [
-    overtimeViewState.scheduleMode,
-    overtimeViewState.weekStartIso,
-    overtimeHolidayWeekOptions,
-    overtimeCurrentWeekStartIso,
-    store.todayIso,
-  ]);
-
   const precomputedOvertimeRows = useMemo(() => {
     if (!shouldComputeOvertime) return undefined;
     return computeJobWeeklyOvertimeRows(
       store.pooledJobs,
-      overtimeTargetDate,
+      store.todayIso,
       timetable.getOffDutyTime,
       store.getJobForDate,
       {
-        ignoreHolidays: overtimeViewState.scheduleMode === 'normal',
+        ignoreHolidays: true,
         resolveAssignmentCode: timetable.resolveAssignmentCode,
       }
     );
   }, [
     shouldComputeOvertime,
     store.pooledJobs,
-    overtimeTargetDate,
-    overtimeViewState.scheduleMode,
+    store.todayIso,
     timetable.getOffDutyTime,
     timetable.resolveAssignmentCode,
     store.getJobForDate,
@@ -1538,7 +1506,8 @@ export default function App() {
         prev.search === '' &&
         prev.terminalFilter === '' &&
         prev.roleFilter === '' &&
-        prev.weekStartIso === null &&
+        !prev.weekdayOnly &&
+        !prev.extraOnly &&
         prev.page === 1 &&
         prev.lastSelectedJobId === null
           ? prev
@@ -1547,7 +1516,8 @@ export default function App() {
               search: '',
               terminalFilter: '',
               roleFilter: '',
-              weekStartIso: null,
+              weekdayOnly: false,
+              extraOnly: false,
               page: 1,
               lastSelectedJobId: null,
             }
@@ -1917,7 +1887,7 @@ export default function App() {
               <div className="flex min-w-0 items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span className="font-semibold">
-                  Please Update Version
+                  Please Update To Version
                   {appUpdateState.remoteVersion &&
                   appUpdateState.remoteVersion !== CURRENT_APP_VERSION
                     ? ` (v${appUpdateState.remoteVersion} available)`

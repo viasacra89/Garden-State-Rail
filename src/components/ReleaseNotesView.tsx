@@ -9,6 +9,16 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.6',
+    changes: [
+      'Updated the Overtime panel by adding an Extra toggle (hiding Extra Assignments and Extra Yard jobs by default, and showing only Extra jobs when enabled), removing the On Duty column, Holiday toggle, Holiday search, and sort bar, and renaming Legs to Trains with clickable weekly total sorting.',
+      'Shortened Overtime table status messages to "IN EFFECT <date>" and "ERROR IN SOURCE" and locked column widths so pages stay evenly aligned.',
+      'Flagged non-Extra jobs with fewer than 5 working days as an error in the Crew Board or Bulletin across Jobs, Overtime, and Job Details.',
+      'Increased the maximum number of Bulletins from 10 to 20.',
+      'Updated version upgrades so saved files only reload automatically when file-parsing logic changes, and updated the new-version banner wording to "Please Update To Version".',
+    ],
+  },
+  {
     version: '1.2.5',
     changes: [
       'Added interactive sorting for Longest Break and Weekly Overtime columns in the Overtime panel, allowing jobs to be ranked from longest to shortest break (or reversed) and switched back to Weekly Overtime.',

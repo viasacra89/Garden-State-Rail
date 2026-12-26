@@ -21,11 +21,15 @@ import {
   DailyOvertimeInput,
   formatDecimalHours,
   formatDurationMinutes,
+  getEffectiveWorkingDays,
   getHolidayNameForDate,
   getPrimaryOnDutyTime,
   getWeekDates,
+  hasFewerThanFiveWorkingDaysError,
   hasValidDutyTime,
   HOLIDAY_OFF_MINUTES,
+  isDrillOnlyAssignment,
+  isExtraCrewJob,
   isTotalHoursExceedingLimit,
   parseAssignmentLegs,
   parseISODate,
@@ -33,15 +37,19 @@ import {
   toISODate,
 } from './scheduleResolver';
 
+export { isExtraCrewJob };
+
 export const OVERTIME_PAGE_SIZE = 25;
 
 export interface JobWeeklyOvertimeRow {
   job: CrewJob;
   isFlagman: boolean;
+  isExtra: boolean;
   usesFlagFallback: boolean;
   usesDrillFallback: boolean;
   division: DivisionId;
   workingDaysLabel: string;
+  isWeekdayOnly: boolean;
   onDuty: string;
   overtimeMinutes: number | null;
   overtimeFormatted: string;
@@ -52,16 +60,19 @@ export interface JobWeeklyOvertimeRow {
   longestBreakMinutes: number | null;
   longestBreakFormatted: string;
   longestBreakDaysLabel: string | null;
+  scheduledLegCount: number | null;
+  scheduledLegsPerDayLabel: string | null;
   overtimeDaysCount: number;
   workingHolidayDaysCount: number;
   totalWorkedMinutes: number | null;
   hasIncompleteDutyTime: boolean;
   hasExcessiveTotalHours: boolean;
+  hasFewerThanFiveWorkingDays: boolean;
 }
 
 export type OvertimeScheduleMode = 'normal' | 'holiday';
 export type OvertimeRoleFilter = '' | 'TC' | 'AC' | 'CO';
-export type OvertimeSortBy = 'overtime' | 'longestBreak';
+export type OvertimeSortBy = 'overtime' | 'longestBreak' | 'legs';
 export type OvertimeSortDirection = 'desc' | 'asc';
 
 export interface OvertimeHolidayWeekOption {
@@ -74,8 +85,8 @@ export interface OvertimeViewState {
   search: string;
   terminalFilter: string;
   roleFilter: OvertimeRoleFilter;
-  scheduleMode: OvertimeScheduleMode;
-  weekStartIso: string | null;
+  weekdayOnly: boolean;
+  extraOnly: boolean;
   sortBy: OvertimeSortBy;
   sortDirection: OvertimeSortDirection;
   page: number;
@@ -86,8 +97,8 @@ export const DEFAULT_OVERTIME_VIEW_STATE: OvertimeViewState = {
   search: '',
   terminalFilter: '',
   roleFilter: '',
-  scheduleMode: 'normal',
-  weekStartIso: null,
+  weekdayOnly: false,
+  extraOnly: false,
   sortBy: 'overtime',
   sortDirection: 'desc',
   page: 1,
@@ -187,6 +198,45 @@ export function computeJobWeeklyOvertimeRows(
   const resolveAssignmentCode = options?.resolveAssignmentCode;
   const parsedLegsCache = new Map<string, AssignmentTask[]>();
   const dayBreakCache = new Map<string, number | null>();
+  const dayLegCountCache = new Map<string, number>();
+
+  const getParsedLegs = (assignment: string): AssignmentTask[] => {
+    let legs = parsedLegsCache.get(assignment);
+    if (!legs) {
+      legs = parseAssignmentLegs(assignment);
+      parsedLegsCache.set(assignment, legs);
+    }
+    return legs;
+  };
+
+  const getDayScheduledLegCount = (assignment: string): number => {
+    const trimmed = assignment.trim();
+    if (!trimmed) return 0;
+    const cached = dayLegCountCache.get(trimmed);
+    if (cached !== undefined) return cached;
+    if (isDrillOnlyAssignment(trimmed)) {
+      dayLegCountCache.set(trimmed, 0);
+      return 0;
+    }
+    const legs = getParsedLegs(trimmed);
+    if (legs.length === 0 || legs[0]?.kind === 'INSTRUCTION') {
+      dayLegCountCache.set(trimmed, 0);
+      return 0;
+    }
+    let count = 0;
+    for (const leg of legs) {
+      if (
+        (leg.kind === 'DEADHEAD' ||
+          leg.kind === 'EXTRA' ||
+          (leg.kind === 'TASK' && /\d/.test(leg.code))) &&
+        !/^\(?\s*DRILL\s*\)?[.,;:]*$/i.test(leg.code)
+      ) {
+        count += 1;
+      }
+    }
+    dayLegCountCache.set(trimmed, count);
+    return count;
+  };
 
   const getDayLongestBreakMinutes = (
     assignment: string,
@@ -208,11 +258,7 @@ export function computeJobWeeklyOvertimeRows(
       return dayBreakCache.get(cacheKey) ?? null;
     }
 
-    let legs = parsedLegsCache.get(assignment);
-    if (!legs) {
-      legs = parseAssignmentLegs(assignment);
-      parsedLegsCache.set(assignment, legs);
-    }
+    const legs = getParsedLegs(assignment);
     if (legs.length < 2 || legs[0]?.kind === 'INSTRUCTION') {
       dayBreakCache.set(cacheKey, null);
       return null;
@@ -267,6 +313,9 @@ export function computeJobWeeklyOvertimeRows(
     let hasExcessiveWeekTotalHours = false;
     let longestBreakMinutes: number | null = null;
     let longestBreakDays: DayCode[] = [];
+    let weeklyLegTotal = 0;
+    let minDailyLegs: number | null = null;
+    let maxDailyLegs: number | null = null;
 
     let isFlagmanJob = isCrewJobFlagman(job);
     let hasWeekResolvedWorkingTime = false;
@@ -354,6 +403,15 @@ export function computeJobWeeklyOvertimeRows(
         }
       }
 
+      const dayLegCount = getDayScheduledLegCount(row.assignment);
+      if (dayLegCount > 0) {
+        weeklyLegTotal += dayLegCount;
+        minDailyLegs =
+          minDailyLegs === null ? dayLegCount : Math.min(minDailyLegs, dayLegCount);
+        maxDailyLegs =
+          maxDailyLegs === null ? dayLegCount : Math.max(maxDailyLegs, dayLegCount);
+      }
+
       const dayBreakMinutes = getDayLongestBreakMinutes(row.assignment, {
         dayCode: row.dayCode,
         isHoliday: Boolean(row.usesHolidayTimetable),
@@ -391,24 +449,21 @@ export function computeJobWeeklyOvertimeRows(
     const paidMinutes =
       usesFlagFallback || usesDrillFallback ? null : countedPaidDays > 0 ? totalPaid : null;
 
-    const workedSet = new Set<DayCode>();
-    for (const rule of job.regularSchedules) {
-      for (const day of rule.days) {
-        workedSet.add(day);
-      }
-    }
+    const effectiveWorkedDays = getEffectiveWorkingDays(job);
     let workingDaysLabel = '—';
-    if (workedSet.size > 0) {
-      workingDaysLabel = formatDaysLabel(ALL_DAYS.filter((d) => workedSet.has(d))) || '—';
-    } else if (job.reliefDays && job.reliefDays.length > 0 && job.reliefDays.length < ALL_DAYS.length) {
-      workingDaysLabel =
-        formatDaysLabel(ALL_DAYS.filter((d) => !job.reliefDays.includes(d))) || '—';
+    if (effectiveWorkedDays.length > 0) {
+      workingDaysLabel = formatDaysLabel(effectiveWorkedDays) || '—';
     } else {
       const labels = Array.from(
         new Set(job.regularSchedules.map((r) => r.daysLabel.trim()).filter(Boolean))
       );
       if (labels.length > 0) workingDaysLabel = labels.join(' ');
     }
+
+    const isWeekdayOnly =
+      effectiveWorkedDays.length > 0 &&
+      !effectiveWorkedDays.includes('SAT') &&
+      !effectiveWorkedDays.includes('SUN');
 
     const primaryOnDuty = getPrimaryOnDutyTime(job);
     const hasMissingRuleOnDuty = job.regularSchedules.some((r) => !hasValidDutyTime(r.onDuty));
@@ -420,6 +475,9 @@ export function computeJobWeeklyOvertimeRows(
         hasMissingRuleOnDuty ||
         hasMissingWeekDutyTime);
     const hasExcessiveTotalHours = !usesFlagFallback && hasExcessiveWeekTotalHours;
+    const hasFewerThanFiveWorkingDays = hasFewerThanFiveWorkingDaysError(job, {
+      usesFlagFallback,
+    });
 
     const noNumericTotals = usesFlagFallback || usesDrillFallback;
     const effectiveLongestBreakMinutes = noNumericTotals ? null : longestBreakMinutes;
@@ -427,14 +485,24 @@ export function computeJobWeeklyOvertimeRows(
       effectiveLongestBreakMinutes !== null && longestBreakDays.length > 0
         ? formatDaysLabel(longestBreakDays) || null
         : null;
+    const scheduledLegCount =
+      noNumericTotals || weeklyLegTotal <= 0 ? null : weeklyLegTotal;
+    const scheduledLegsPerDayLabel =
+      scheduledLegCount !== null && minDailyLegs !== null && maxDailyLegs !== null
+        ? minDailyLegs === maxDailyLegs
+          ? `${minDailyLegs}/day`
+          : `${minDailyLegs}–${maxDailyLegs}/day`
+        : null;
 
     return {
       job,
       isFlagman: isFlagmanJob,
+      isExtra: isExtraCrewJob(job),
       usesFlagFallback,
       usesDrillFallback,
       division: job.division === 'newark' ? 'newark' : 'hoboken',
       workingDaysLabel,
+      isWeekdayOnly,
       onDuty: primaryOnDuty,
       overtimeMinutes,
       overtimeFormatted: usesFlagFallback
@@ -453,11 +521,14 @@ export function computeJobWeeklyOvertimeRows(
       longestBreakMinutes: effectiveLongestBreakMinutes,
       longestBreakFormatted: formatDurationMinutes(effectiveLongestBreakMinutes),
       longestBreakDaysLabel,
+      scheduledLegCount,
+      scheduledLegsPerDayLabel,
       overtimeDaysCount: noNumericTotals ? 0 : overtimeDaysCount,
       workingHolidayDaysCount: noNumericTotals ? 0 : workingHolidayDaysCount,
       totalWorkedMinutes: !noNumericTotals && countedDays > 0 ? totalWorked : null,
       hasIncompleteDutyTime,
       hasExcessiveTotalHours,
+      hasFewerThanFiveWorkingDays,
     };
   });
 }
@@ -482,6 +553,35 @@ export function sortJobWeeklyOvertimeRows(
         return direction === 'desc'
           ? (b.longestBreakMinutes as number) - (a.longestBreakMinutes as number)
           : (a.longestBreakMinutes as number) - (b.longestBreakMinutes as number);
+      }
+
+      const aOtKnown = a.overtimeMinutes !== null;
+      const bOtKnown = b.overtimeMinutes !== null;
+      if (aOtKnown !== bOtKnown) return aOtKnown ? -1 : 1;
+      if (aOtKnown && bOtKnown && a.overtimeMinutes !== b.overtimeMinutes) {
+        return (b.overtimeMinutes as number) - (a.overtimeMinutes as number);
+      }
+
+      const aTotal = a.totalWorkedMinutes ?? -1;
+      const bTotal = b.totalWorkedMinutes ?? -1;
+      if (aTotal !== bTotal) {
+        return bTotal - aTotal;
+      }
+
+      const symCmp = JOB_COLLATOR.compare(a.job.symbol, b.job.symbol);
+      if (symCmp !== 0) return symCmp;
+      return JOB_COLLATOR.compare(a.job.role, b.job.role);
+    }
+
+    if (sortBy === 'legs') {
+      const aLegsKnown = a.scheduledLegCount !== null;
+      const bLegsKnown = b.scheduledLegCount !== null;
+      if (aLegsKnown !== bLegsKnown) return aLegsKnown ? -1 : 1;
+
+      if (aLegsKnown && bLegsKnown && a.scheduledLegCount !== b.scheduledLegCount) {
+        return direction === 'desc'
+          ? (b.scheduledLegCount as number) - (a.scheduledLegCount as number)
+          : (a.scheduledLegCount as number) - (b.scheduledLegCount as number);
       }
 
       const aOtKnown = a.overtimeMinutes !== null;

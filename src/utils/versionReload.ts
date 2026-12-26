@@ -32,12 +32,23 @@ import {
 
 export const APP_VERSION_STORAGE_KEY = 'gs_rail_app_version_v1';
 export const APP_BUILD_STORAGE_KEY = 'gs_rail_app_build_v1';
+export const PARSER_VERSION_STORAGE_KEY = 'gs_rail_parser_version_v1';
 
 export const CURRENT_APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.5';
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.6';
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : `${CURRENT_APP_VERSION}+dev`;
+
+/**
+ * Increment this value ONLY when Crew Board, Bulletin, Timetable, or Roster
+ * file-parsing logic changes so existing users' saved source files are
+ * automatically re-parsed once on startup. UI, filter, sort, and runtime
+ * calculation updates do not require bumping this version.
+ */
+export const CURRENT_PARSER_VERSION = '1';
+
+const LEGACY_PARSER_V1_APP_VERSIONS = new Set(['1.2.4', '1.2.5']);
 
 function safeGetLs(key: string): string | null {
   try {
@@ -56,42 +67,72 @@ function safeSetLs(key: string, value: string): void {
 }
 
 let inMemoryCompletedBuildId: string | null = null;
+let inMemoryCompletedParserVersion: string | null = null;
 
 export function getStoredAppBuildId(): string | null {
   return safeGetLs(APP_BUILD_STORAGE_KEY) || inMemoryCompletedBuildId;
 }
 
+export function getStoredParserVersion(): string | null {
+  return safeGetLs(PARSER_VERSION_STORAGE_KEY) || inMemoryCompletedParserVersion;
+}
+
 export function markCurrentAppBuildId(): void {
   inMemoryCompletedBuildId = CURRENT_APP_BUILD_ID;
+  inMemoryCompletedParserVersion = CURRENT_PARSER_VERSION;
   safeSetLs(APP_VERSION_STORAGE_KEY, CURRENT_APP_VERSION);
   safeSetLs(APP_BUILD_STORAGE_KEY, CURRENT_APP_BUILD_ID);
+  safeSetLs(PARSER_VERSION_STORAGE_KEY, CURRENT_PARSER_VERSION);
 }
 
 export interface VersionCheckResult {
   needsReload: boolean;
   previousBuildId: string | null;
   previousVersion: string | null;
+  previousParserVersion: string | null;
 }
 
 export function checkNeedsVersionFileReload(hasLoadedFiles: boolean): VersionCheckResult {
   const previousBuildId = getStoredAppBuildId();
   const previousVersion = safeGetLs(APP_VERSION_STORAGE_KEY);
+  const previousParserVersion = getStoredParserVersion();
 
-  if (previousBuildId === CURRENT_APP_BUILD_ID) {
+  if (previousParserVersion === CURRENT_PARSER_VERSION) {
+    if (previousBuildId !== CURRENT_APP_BUILD_ID || previousVersion !== CURRENT_APP_VERSION) {
+      markCurrentAppBuildId();
+    }
     return {
       needsReload: false,
       previousBuildId,
       previousVersion,
+      previousParserVersion,
     };
   }
 
-  // Brand-new installation or empty Config (all files deleted): simply stamp the current version.
+  // Seamless migration for existing 1.2.4/1.2.5 installs whose parsed data already matches parser v1.
+  if (
+    previousParserVersion === null &&
+    CURRENT_PARSER_VERSION === '1' &&
+    previousVersion !== null &&
+    LEGACY_PARSER_V1_APP_VERSIONS.has(previousVersion)
+  ) {
+    markCurrentAppBuildId();
+    return {
+      needsReload: false,
+      previousBuildId,
+      previousVersion,
+      previousParserVersion,
+    };
+  }
+
+  // Brand-new installation or empty Config (all files deleted): simply stamp the current versions.
   if (!hasLoadedFiles) {
     markCurrentAppBuildId();
     return {
       needsReload: false,
       previousBuildId,
       previousVersion,
+      previousParserVersion,
     };
   }
 
@@ -99,6 +140,7 @@ export function checkNeedsVersionFileReload(hasLoadedFiles: boolean): VersionChe
     needsReload: true,
     previousBuildId,
     previousVersion,
+    previousParserVersion,
   };
 }
 
