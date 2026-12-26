@@ -9,6 +9,12 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.7',
+    changes: [
+      'Limited automatic app update checks to at most once every 24 hours across reloads and restarts, while keeping manual checks available on demand via the Update button in Config.',
+    ],
+  },
+  {
     version: '1.2.6a',
     changes: [
       'Added a Delete Bulletin Files button with confirmation under Config → Bulletin to remove all uploaded Bulletin files at once.',

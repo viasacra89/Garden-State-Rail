@@ -1,8 +1,16 @@
 import { CURRENT_APP_BUILD_ID, CURRENT_APP_VERSION } from './versionReload';
 
 const SW_RELOAD_GUARD_KEY = 'gs_rail_sw_reload_at';
-const CHECK_THROTTLE_MS = 10_000;
+const LAST_UPDATE_CHECK_KEY = 'gs_rail_last_update_check_v1';
+const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const FAILED_CHECK_COOLDOWN_MS = 60_000;
 const RELOAD_COOLDOWN_MS = 8_000;
+
+interface StoredUpdateCheckMeta {
+  checkedAt: number;
+  remoteVersion: string | null;
+  remoteBuildId: string | null;
+}
 
 export interface AppUpdateState {
   updateAvailable: boolean;
@@ -24,8 +32,70 @@ let registeredUpdateSW: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let listenersStarted = false;
 let reloadingForUpdate = false;
 let userInitiatedUpdate = false;
-let lastCheckAt = 0;
+let lastAttemptAt = 0;
+let lastSuccessfulCheckAt = 0;
 let inFlightCheck: Promise<boolean> | null = null;
+
+function readStoredUpdateCheckMeta(): StoredUpdateCheckMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_UPDATE_CHECK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredUpdateCheckMeta>;
+    const checkedAt = typeof parsed?.checkedAt === 'number' && Number.isFinite(parsed.checkedAt)
+      ? parsed.checkedAt
+      : 0;
+    if (checkedAt <= 0 || checkedAt > Date.now() + 60_000) {
+      return null;
+    }
+    return {
+      checkedAt,
+      remoteVersion: typeof parsed.remoteVersion === 'string' && parsed.remoteVersion.trim()
+        ? parsed.remoteVersion.trim()
+        : null,
+      remoteBuildId: typeof parsed.remoteBuildId === 'string' && parsed.remoteBuildId.trim()
+        ? parsed.remoteBuildId.trim()
+        : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredUpdateCheckMeta(meta: StoredUpdateCheckMeta): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LAST_UPDATE_CHECK_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function getEffectiveLastSuccessfulCheckAt(): number {
+  const stored = readStoredUpdateCheckMeta();
+  if (stored && stored.checkedAt > lastSuccessfulCheckAt) {
+    lastSuccessfulCheckAt = stored.checkedAt;
+  }
+  return lastSuccessfulCheckAt;
+}
+
+function hydrateStateFromStoredCheck(): void {
+  const stored = readStoredUpdateCheckMeta();
+  if (!stored) return;
+  if (stored.checkedAt > lastSuccessfulCheckAt) {
+    lastSuccessfulCheckAt = stored.checkedAt;
+  }
+  if (stored.remoteVersion && stored.remoteBuildId) {
+    const isBehind =
+      stored.remoteBuildId !== CURRENT_APP_BUILD_ID ||
+      stored.remoteVersion !== CURRENT_APP_VERSION;
+    emitUpdateState({
+      updateAvailable: currentState.updateAvailable || isBehind,
+      remoteVersion: stored.remoteVersion,
+      remoteBuildId: stored.remoteBuildId,
+    });
+  }
+}
 
 let currentState: AppUpdateState = {
   updateAvailable: false,
@@ -232,7 +302,8 @@ async function fetchRemoteVersionInfo(): Promise<{
 
 /**
  * Checks whether a newer app version is available without automatically updating or reloading.
- * Updates the reactive AppUpdateState so the app can display the "Please Update Version" notice.
+ * Automatic checks run at most once every 24 hours (persisted in localStorage); explicit user
+ * checks in Config pass `{ force: true }` to check on demand.
  */
 export function checkForAppUpdate(options?: { force?: boolean }): Promise<boolean> {
   if (typeof window === 'undefined' || reloadingForUpdate) {
@@ -244,10 +315,17 @@ export function checkForAppUpdate(options?: { force?: boolean }): Promise<boolea
 
   const force = Boolean(options?.force);
   const now = Date.now();
-  if (!force && lastCheckAt > 0 && now - lastCheckAt < CHECK_THROTTLE_MS) {
-    return Promise.resolve(currentState.updateAvailable);
+  if (!force) {
+    const lastSuccess = getEffectiveLastSuccessfulCheckAt();
+    if (lastSuccess > 0 && now - lastSuccess < AUTO_CHECK_INTERVAL_MS) {
+      hydrateStateFromStoredCheck();
+      return Promise.resolve(currentState.updateAvailable);
+    }
+    if (lastAttemptAt > 0 && now - lastAttemptAt < FAILED_CHECK_COOLDOWN_MS) {
+      return Promise.resolve(currentState.updateAvailable);
+    }
   }
-  lastCheckAt = now;
+  lastAttemptAt = now;
 
   inFlightCheck = (async () => {
     emitUpdateState({ isChecking: true });
@@ -279,6 +357,12 @@ export function checkForAppUpdate(options?: { force?: boolean }): Promise<boolea
 
       const remoteInfo = await fetchRemoteVersionInfo();
       if (remoteInfo) {
+        lastSuccessfulCheckAt = Date.now();
+        writeStoredUpdateCheckMeta({
+          checkedAt: lastSuccessfulCheckAt,
+          remoteVersion: remoteInfo.remoteVersion,
+          remoteBuildId: remoteInfo.remoteBuildId,
+        });
         const isBehind =
           remoteInfo.remoteBuildId !== CURRENT_APP_BUILD_ID ||
           remoteInfo.remoteVersion !== CURRENT_APP_VERSION;
@@ -394,8 +478,10 @@ export function startAppUpdateListeners(): void {
   if (typeof window === 'undefined' || listenersStarted) return;
   listenersStarted = true;
 
+  hydrateStateFromStoredCheck();
+
   window.addEventListener('online', () => {
-    void checkForAppUpdate({ force: true });
+    void checkForAppUpdate();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -413,6 +499,6 @@ export function startAppUpdateListeners(): void {
   });
 
   window.setTimeout(() => {
-    void checkForAppUpdate({ force: true });
+    void checkForAppUpdate();
   }, 250);
 }
