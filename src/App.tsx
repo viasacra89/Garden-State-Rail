@@ -2052,6 +2052,7 @@ export default function App() {
                 onRemoveBulletin={store.removeBulletin}
                 onMarkBulletinFilenameIfInactive={store.markBulletinFilenameIfInactive}
                 onRemoveInactiveBulletin={store.removeInactiveBulletin}
+                onClearAllBulletins={store.clearAllBulletins}
                 onRemoveSourceFile={store.removeSourceFile}
                 onRemoveScheduledSourceFile={store.removeScheduledSourceFile}
                 onRemoveInactiveSourceFile={store.removeInactiveSourceFile}

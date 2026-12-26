@@ -136,6 +136,7 @@ interface ImportExportViewProps {
   onRemoveBulletin: (bulletinId: string) => void;
   onMarkBulletinFilenameIfInactive: (fileName: string) => InactiveBulletinEntry | null;
   onRemoveInactiveBulletin: (bulletinId: string) => void;
+  onClearAllBulletins: () => void;
   onRemoveSourceFile: (source: DivisionId, fileId: string) => void;
   onRemoveScheduledSourceFile: (source: DivisionId, fileId: string) => void;
   onRemoveInactiveSourceFile: (source: DivisionId, fileId: string) => void;
@@ -180,6 +181,7 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   onRemoveBulletin,
   onMarkBulletinFilenameIfInactive,
   onRemoveInactiveBulletin,
+  onClearAllBulletins,
   onRemoveSourceFile,
   onRemoveScheduledSourceFile,
   onRemoveInactiveSourceFile,
@@ -1766,6 +1768,8 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
   };
 
   const renderSingleBulletinCard = () => {
+    const totalBulletinCount = bulletins.length + inactiveBulletins.length;
+
     return (
       <div
         onDragOver={(e) => {
@@ -1818,6 +1822,47 @@ export const ImportExportView: React.FC<ImportExportViewProps> = React.memo(({
                 ? 'Replace Bulletin File'
                 : 'Add Bulletin Files'}
           </button>
+
+          {confirmDeleteKey !== 'delete-all-bulletins' ? (
+            <button
+              type="button"
+              disabled={totalBulletinCount === 0 || parsingBulletin || isReloading}
+              onClick={() => setConfirmDeleteKey('delete-all-bulletins')}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-red-300 bg-white px-3.5 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:pointer-events-none disabled:opacity-45 dark:border-red-900/70 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Bulletin Files
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center justify-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 dark:border-red-900 dark:bg-red-950/40">
+              <span className="text-xs font-medium text-red-700 dark:text-red-300">
+                Delete all {totalBulletinCount} bulletin{' '}
+                {totalBulletinCount === 1 ? 'file' : 'files'}?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClearAllBulletins();
+                  resetFileInput(bulletinInputRef);
+                  setConfirmDeleteKey(null);
+                  setErrorMessage(null);
+                  setStatusMessage(
+                    `Deleted all ${totalBulletinCount} Bulletin ${totalBulletinCount === 1 ? 'file' : 'files'} from the Crew Board.`
+                  );
+                }}
+                className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                Confirm Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteKey(null)}
+                className="px-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

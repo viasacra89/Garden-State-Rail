@@ -1905,9 +1905,13 @@ export const MyScheduleView: React.FC<MyScheduleViewProps> = React.memo(({
               Longest Break
             </div>
             <div className="mt-1 whitespace-nowrap font-mono text-xl font-semibold tabular-nums text-slate-900 dark:text-white xl:text-2xl">
-              {longestTrainBreak ? formatDurationMinutes(longestTrainBreak.minutes) : '—'}
+              {resolvedToday.status === 'HOLIDAY_OFF'
+                ? 'Holiday'
+                : longestTrainBreak
+                  ? formatDurationMinutes(longestTrainBreak.minutes)
+                  : '—'}
             </div>
-            {longestTrainBreak && (
+            {resolvedToday.status !== 'HOLIDAY_OFF' && longestTrainBreak && (
               <div className="mt-0.5 truncate font-mono text-xs text-slate-500 dark:text-slate-400">
                 {longestTrainBreak.fromCode} → {longestTrainBreak.toCode}
               </div>

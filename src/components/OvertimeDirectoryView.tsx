@@ -289,7 +289,7 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
               Weekly Overtime Rankings
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 min-h-12 text-xs leading-4 text-slate-500 dark:text-slate-400 sm:min-h-8">
               {filteredRows.length > 0
                 ? `Showing ${rangeStart}–${rangeEnd} of ${filteredRows.length} ${filteredRows.length === 1 ? 'job' : 'jobs'} (25 per page)${
                     weekdayOnly ? ' · Mon–Fri only' : ''
@@ -628,8 +628,10 @@ export const OvertimeDirectoryView: React.FC<OvertimeDirectoryViewProps> = React
                           }));
                           onSelectJobInSchedule(item.job);
                         }}
-                        className={`cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 ${
-                          isLastSelected ? 'bg-blue-50/70 dark:bg-blue-950/35' : ''
+                        className={`cursor-pointer transition-colors ${
+                          isLastSelected
+                            ? 'bg-blue-200/90 hover:bg-blue-200 dark:bg-blue-900/55 dark:hover:bg-blue-900/65'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                         }`}
                       >
                         <td className="min-w-0 py-2.5 pl-2.5 pr-1 sm:py-3 sm:pl-4 sm:pr-3">

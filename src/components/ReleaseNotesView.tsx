@@ -9,6 +9,14 @@ const RECENT_RELEASE_COUNT = 3;
 
 const RELEASE_HISTORY: ReleaseEntry[] = [
   {
+    version: '1.2.6a',
+    changes: [
+      'Added a Delete Bulletin Files button with confirmation under Config → Bulletin to remove all uploaded Bulletin files at once.',
+      'Locked the Overtime header height so toggling column sorts or filters no longer shifts the search bar and table on mobile, and darkened the selected job row highlight.',
+      'Updated Longest Break under Jobs to display "Holiday" when a job is off for a holiday.',
+    ],
+  },
+  {
     version: '1.2.6',
     changes: [
       'Updated the Overtime panel by adding an Extra toggle (hiding Extra Assignments and Extra Yard jobs by default, and showing only Extra jobs when enabled), removing the On Duty column, Holiday toggle, Holiday search, and sort bar, and renaming Legs to Trains with clickable weekly total sorting.',

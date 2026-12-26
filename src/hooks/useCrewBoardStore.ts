@@ -2506,6 +2506,24 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     setInactiveBulletins((prev) => prev.filter((b) => b.id !== bulletinId));
   }, []);
 
+  const clearAllBulletins = useCallback(() => {
+    mutationSeqRef.current += 1;
+    hasHydratedIdbRef.current = true;
+    setIsLoading(false);
+    void deleteRawSourceFilesByPrefix('bulletin:');
+    const current = pooledDbRef.current;
+    const nextDb: PooledCrewBoardDatabase = {
+      ...current,
+      schemaVersion: CREWBOARD_SCHEMA_VERSION,
+      bulletins: [],
+    };
+    pooledDbRef.current = nextDb;
+    lastPersistedDbRef.current = nextDb;
+    persistPooledDbSnapshot(nextDb);
+    setPooledDb(nextDb);
+    setInactiveBulletins([]);
+  }, []);
+
   const reprocessAllEntries = useCallback(() => {
     mutationSeqRef.current += 1;
     hasHydratedIdbRef.current = true;
@@ -2686,6 +2704,7 @@ export function useCrewBoardStore(activeDivision: DivisionId) {
     removeBulletin,
     markBulletinFilenameIfInactive,
     removeInactiveBulletin,
+    clearAllBulletins,
     reprocessAllEntries,
     clearSource,
     clearAllSources,

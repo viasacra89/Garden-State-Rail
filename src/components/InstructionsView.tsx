@@ -57,6 +57,7 @@ export const InstructionsView: React.FC = React.memo(() => {
               Because there is NO DATA PROVIDED, user must ensure all proper documentation is loaded,
               including any weekly changes that may occur to schedules.
             </p>
+            <p>If there are issues, try reloading the files, or deleting them if nothing else works.</p>
             <p>There will be limited support, any requests should be made in Github.</p>
           </div>
 
